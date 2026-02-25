@@ -1,0 +1,95 @@
+const mongoose = require("mongoose");
+const bcrypt = require("bcryptjs");
+
+const agentSchema = new mongoose.Schema(
+  {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Tenant",
+      required: true,
+    },
+    name: {
+      type: String,
+      required: [true, "Name is required"],
+      trim: true,
+    },
+    email: {
+      type: String,
+      required: [true, "Email is required"],
+      lowercase: true,
+      trim: true,
+    },
+    password: {
+      type: String,
+      minlength: 8,
+      select: false,
+      default: null,
+    },
+    role: {
+      type: String,
+      enum: ["owner", "admin", "agent"],
+      default: "agent",
+    },
+    avatar: {
+      type: String,
+      default: null,
+    },
+    isOnline: {
+      type: Boolean,
+      default: false,
+    },
+    lastSeen: {
+      type: Date,
+      default: null,
+    },
+    // Invite flow: agent is created with status pending until they accept
+    status: {
+      type: String,
+      enum: ["active", "pending", "suspended"],
+      default: "pending",
+    },
+    // For invite acceptance flow
+    inviteToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    inviteExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Compound index: email must be unique per tenant
+agentSchema.index({ email: 1, tenantId: 1 }, { unique: true });
+
+agentSchema.pre("save", async function (next) {
+  if (!this.isModified("password") || !this.password) return next();
+  this.password = await bcrypt.hash(this.password, 12);
+  next();
+});
+
+agentSchema.methods.comparePassword = async function (candidatePassword) {
+  return await bcrypt.compare(candidatePassword, this.password);
+};
+
+agentSchema.methods.toSafeObject = function () {
+  const obj = this.toObject();
+  delete obj.password;
+  delete obj.tokenVersion;
+  delete obj.inviteToken;
+  delete obj.inviteExpires;
+  return obj;
+};
+
+const Agent = mongoose.model("Agent", agentSchema);
+module.exports = Agent;
