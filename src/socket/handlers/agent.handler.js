@@ -2,6 +2,7 @@ const Conversation = require("../../models/Conversation");
 const Message = require("../../models/Message");
 const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
+const emailService = require("../../services/email.service");
 
 /**
  * Handles all socket events from the dashboard / mobile app (agent side).
@@ -217,6 +218,21 @@ const agentHandler = (io, socket) => {
           conversationId,
           assignedBy: socket.agentId,
         });
+
+        // Send assignment email to the target agent (fire-and-forget)
+        const [targetAgent, assigner] = await Promise.all([
+          Agent.findById(assignToAgentId).select("email name"),
+          Agent.findById(socket.agentId).select("name"),
+        ]);
+        if (targetAgent) {
+          emailService.sendConversationAssigned(
+            targetAgent.email,
+            targetAgent.name,
+            assigner?.name || "A team member",
+            convo.subject || "New conversation",
+            conversationId
+          );
+        }
       }
     } catch (err) {
       console.error("agent:assign error", err.message);

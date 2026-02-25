@@ -1845,4 +1845,176 @@ The `message:new` event payload for file/image messages looks like:
 
 ---
 
-*Last updated: Phase 7 — Media Uploads (Cloudinary)*
+*Last updated: Phase 8 — Email Notifications*
+
+---
+
+## Email Notifications (Phase 8)
+
+ChatFlow uses an external email microservice for all transactional emails. Emails are **fire-and-forget** — a failure never blocks an API response or a socket event.
+
+### Microservice Configuration
+
+| Variable | Description | Default |
+|---|---|---|
+| `EMAIL_SERVICE_URL` | Base URL of the email microservice | `http://localhost:8085` |
+| `EMAIL_API_KEY` | API key sent as `x-api-key` header | — |
+| `EMAIL_FROM` | Default sender address | `noreply@chatflow.app` |
+
+The service exposes a single endpoint:
+
+```
+POST {EMAIL_SERVICE_URL}/send-email
+Header: x-api-key: {EMAIL_API_KEY}
+Body: { to, subject, html, text, from? }
+```
+
+---
+
+### Triggered Email Events
+
+#### 1. Tenant Welcome — on `POST /auth/register`
+
+Sent to the new tenant's email address immediately after successful registration.
+
+**Trigger:** `auth.controller.js → register()`
+**Template:** `emailService.sendTenantWelcome(email, name)`
+
+Subject: `Welcome to ChatFlow!`
+
+Content includes a CTA button linking to `{APP_URL}/dashboard`.
+
+---
+
+#### 2. Agent Invite — on `POST /agents/invite`
+
+Sent to the invited agent's email with a tokenised accept link valid for 24 hours.
+
+**Trigger:** `agent.controller.js → inviteAgent()`
+**Template:** `emailService.sendAgentInvite(email, name, tenantName, inviteToken)`
+
+Subject: `You're invited to join {tenantName} on ChatFlow`
+
+The accept URL in the email is:
+```
+{APP_URL}/accept-invite?token={inviteToken}
+```
+
+The token is a signed JWT (`agent_invite` type) that encodes `tenantId` and `email`. It is verified server-side in `POST /agents/accept-invite`.
+
+---
+
+#### 3. Password Reset — on `POST /auth/forgot-password`
+
+Sent to the requesting user (tenant or agent) with a reset link valid for 1 hour.
+
+**Trigger:** `auth.controller.js → forgotPassword()`
+**Template:** `emailService.sendPasswordReset(email, name, resetToken)`
+
+Subject: `Reset your ChatFlow password`
+
+The reset URL in the email is:
+```
+{APP_URL}/reset-password?token={resetToken}
+```
+
+Anti-enumeration: the API always returns `200` with the same success message regardless of whether the email address exists. The email call is made only when the user is found, but the API response reveals nothing.
+
+---
+
+#### 4. New Conversation Notification — on `visitor:message` (Socket.IO)
+
+Sent to **all offline agents** on the tenant when a visitor sends their first message and no agent is currently online. This avoids spamming agents who are already watching the dashboard.
+
+**Trigger:** `visitor.handler.js → visitor:message` (new conversation path)
+**Template:** `emailService.sendNewConversationNotification(agentEmails[], tenantName, subject, visitorMeta, conversationId)`
+
+Subject: `New chat: "{subject}" — {tenantName}`
+
+Content includes visitor identifier (email or name if captured, otherwise "Anonymous visitor"), the conversation subject (first message text, truncated to 80 chars), and a CTA button linking to:
+```
+{APP_URL}/dashboard/conversations/{conversationId}
+```
+
+Supports multiple recipients in a single microservice call (array `to` field) — all offline agents are batched into one request.
+
+---
+
+#### 5. Conversation Assigned — on `agent:assign` (Socket.IO)
+
+Sent to the target agent when a conversation is assigned to them by another agent. Not sent when an agent assigns a conversation to themselves.
+
+**Trigger:** `agent.handler.js → agent:assign` (when `assignToAgentId !== socket.agentId`)
+**Template:** `emailService.sendConversationAssigned(email, agentName, assignerName, subject, conversationId)`
+
+Subject: `Conversation assigned to you — ChatFlow`
+
+Content includes the assigner's name, conversation subject, and a CTA button to open the conversation in the dashboard.
+
+---
+
+### Email Service File Reference
+
+| File | Role |
+|---|---|
+| `src/services/email.service.js` | Core wrapper: `send()` + all 5 template functions |
+| `src/config/` | Reads `EMAIL_SERVICE_URL`, `EMAIL_API_KEY`, `EMAIL_FROM` from env |
+
+### `email.service.js` Exports
+
+```js
+const emailService = require("./src/services/email.service");
+
+emailService.sendTenantWelcome(email, name)
+emailService.sendAgentInvite(email, agentName, tenantName, inviteToken)
+emailService.sendPasswordReset(email, name, resetToken)
+emailService.sendNewConversationNotification(agentEmails[], tenantName, subject, visitorMeta, conversationId)
+emailService.sendConversationAssigned(agentEmail, agentName, assignerName, subject, conversationId)
+```
+
+All functions return `{ ok: true, messageId }` on success or `{ ok: false, error }` on failure. Errors are also logged via `console.error` with the `[Email]` prefix. **Callers do not need to await or handle errors** — failures are fully contained inside the service.
+
+---
+
+### Email HTML Design
+
+All emails share a common responsive layout (`layout()` function in `email.service.js`):
+
+- Max width 600px, centered
+- Indigo header (`#6366f1`) with the app name
+- Clean body with 36px padding
+- Call-to-action button in indigo
+- Plain-text fallback auto-generated by stripping HTML tags (`stripHtml()`)
+- Footer with copyright and link to `{APP_URL}`
+
+---
+
+### Error Handling & Resilience
+
+The `send()` core function uses a `try/catch` around the `fetch` call:
+
+- **Network error** (microservice down): caught, logged as `[Email] Network error`, returns `{ ok: false }`. The caller's flow continues uninterrupted.
+- **Microservice 4xx/5xx**: caught from response body, logged as `[Email] Failed to send`, returns `{ ok: false }`.
+- **No retry logic** at the service layer — retries should be handled at the microservice or infrastructure level.
+
+---
+
+### Phase 8 Test Results
+
+All 9 tests passed ✅
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Email microservice health check | ✅ |
+| 2 | Direct `POST /send-email` — plain text | ✅ messageId returned |
+| 3 | Direct `POST /send-email` — HTML | ✅ accepted array returned |
+| 4 | Invalid API key rejected | ✅ 401 |
+| 5 | Missing required field rejected | ✅ 400 |
+| 6 | Multi-recipient send (array `to`) | ✅ both addresses accepted |
+| 7 | `POST /auth/register` triggers welcome email | ✅ fire-and-forget |
+| 8 | `POST /auth/forgot-password` triggers reset email | ✅ fire-and-forget |
+| 9 | `POST /agents/invite` triggers invite email | ✅ fire-and-forget |
+
+---
+
+*Last updated: Phase 8 — Email Notifications*

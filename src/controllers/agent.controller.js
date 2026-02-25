@@ -10,6 +10,7 @@ const {
   notFound,
   forbidden,
 } = require("../utils/apiResponse");
+const emailService = require("../services/email.service");
 
 // helper — resolve tenantId from req (owner tenant or agent)
 const resolveTenantId = (req) =>
@@ -89,6 +90,10 @@ const inviteAgent = async (req, res) => {
     // TODO (Phase 8): send invite email
     // await emailService.sendAgentInvite(email, name, inviteToken)
     console.log(`[DEV] Invite token for ${email}: ${inviteToken}`);
+
+    // Resolve tenant name for the email
+    const tenant = await Tenant.findById(tenantId).select("name");
+    emailService.sendAgentInvite(email, name, tenant?.name || "Your Team", inviteToken);
 
     return created(
       res,

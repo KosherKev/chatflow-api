@@ -5,6 +5,7 @@ const Message = require("../../models/Message");
 const Property = require("../../models/Property");
 const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom } = require("../rooms");
+const emailService = require("../../services/email.service");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -165,6 +166,26 @@ const visitorHandler = (io, socket) => {
         isOnline: true,
         status: "active",
       });
+
+      if (!onlineAgent) {
+        // Email all active agents about the new conversation (fire-and-forget)
+        const offlineAgents = await Agent.find({
+          tenantId: property.tenantId,
+          status: "active",
+          isOnline: false,
+        }).select("email");
+
+        if (offlineAgents.length > 0) {
+          const agentEmails = offlineAgents.map((a) => a.email);
+          emailService.sendNewConversationNotification(
+            agentEmails,
+            property.name,
+            convo.subject || content.substring(0, 80),
+            visitor.metadata,
+            convo._id.toString()
+          );
+        }
+      }
 
       if (!onlineAgent && property.settings.autoResponse?.enabled) {
         const autoMsg = await Message.create({

@@ -8,6 +8,7 @@ const {
   generateOnetimeToken,
 } = require("../utils/jwt");
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
+const emailService = require("../services/email.service");
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
@@ -49,6 +50,9 @@ const register = async (req, res) => {
     });
 
     const { accessToken, refreshToken } = buildTokens(tenant._id, tenant.tokenVersion, "tenant");
+
+    // Fire-and-forget welcome email
+    emailService.sendTenantWelcome(tenant.email, tenant.name);
 
     return created(res, {
       tenant: tenant.toSafeObject(),
@@ -236,6 +240,9 @@ const forgotPassword = async (req, res) => {
     // await emailService.sendPasswordReset(user.email, resetToken);
 
     console.log(`[DEV] Password reset token for ${email}: ${resetToken}`);
+
+    // Fire-and-forget — don't reveal whether email was sent (anti-enumeration)
+    emailService.sendPasswordReset(user.email, user.name || user.email, resetToken);
 
     return success(res, {}, "If an account with that email exists, a reset link has been sent");
   } catch (err) {
