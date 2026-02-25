@@ -543,3 +543,241 @@ Returns the embeddable HTML and JS snippet for this property's widget.
 ---
 
 *Last updated: Phase 2 — Tenant & Property Management*
+
+---
+
+## Agent Routes `/api/v1/agents`
+
+> Most routes require `Authorization: Bearer <access_token>`
+> `/accept-invite` is public (no auth needed).
+
+---
+
+### `GET /api/v1/agents/me`
+Get own agent profile. Works for both tenant tokens (returns owner agent) and agent tokens.
+
+**Headers**
+```
+Authorization: Bearer <access_token>
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "agent": {
+      "_id": "699f339a2105a2f3aa77cd53",
+      "tenantId": "699f339a2105a2f3aa77cd51",
+      "name": "Kevin Afenyo",
+      "email": "kevin@techknowslogic.com",
+      "role": "owner",
+      "avatar": null,
+      "isOnline": false,
+      "lastSeen": null,
+      "status": "active",
+      "createdAt": "2026-02-25T17:38:34.478Z",
+      "updatedAt": "2026-02-25T17:38:34.478Z"
+    }
+  }
+}
+```
+
+---
+
+### `GET /api/v1/agents`
+List all agents for the tenant. Restricted to `owner` and `admin` roles.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "agents": [ ...agentObjects ],
+    "count": 2
+  }
+}
+```
+
+---
+
+### `POST /api/v1/agents/invite`
+Invite a new agent by email. Creates a `pending` agent record and returns an invite token.
+Enforces free plan limit of 3 agents total (including owner).
+
+> **Phase 8 note:** In production this will send an email with the invite link. In development the token is logged to the console.
+
+**Request Body**
+```json
+{
+  "name": "John Support",
+  "email": "john@techknowslogic.com",
+  "role": "agent"
+}
+```
+
+**Validation**
+- `name` — required
+- `email` — required, valid email
+- `role` — optional, must be `"admin"` or `"agent"` (default: `"agent"`)
+
+**Response `201`**
+```json
+{
+  "status": "success",
+  "message": "Invite sent successfully",
+  "data": {
+    "agent": {
+      "_id": "699f3748c91c4ce5231c3b42",
+      "tenantId": "699f339a2105a2f3aa77cd51",
+      "name": "John Support",
+      "email": "john@techknowslogic.com",
+      "role": "agent",
+      "status": "pending",
+      "avatar": null,
+      "isOnline": false,
+      "lastSeen": null,
+      "createdAt": "2026-02-25T17:54:16.285Z",
+      "updatedAt": "2026-02-25T17:54:16.285Z"
+    },
+    "inviteToken": "<jwt_invite_token>"
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `400` | `Validation failed` |
+| `400` | `Cannot assign owner role via invite` |
+| `400` | `An invite has already been sent to this email` |
+| `400` | `An agent with this email already exists` |
+| `403` | `Free plan allows up to 3 agents. Upgrade to Pro for unlimited agents.` |
+
+---
+
+### `POST /api/v1/agents/accept-invite`
+**Public route — no auth required.**
+Called by the invited agent to set their password and activate their account.
+
+**Request Body**
+```json
+{
+  "token": "<jwt_invite_token>",
+  "password": "johnspassword123"
+}
+```
+
+**Validation**
+- `token` — required
+- `password` — required, minimum 8 characters
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Account activated successfully. You can now log in.",
+  "data": {
+    "agent": {
+      "_id": "699f3748c91c4ce5231c3b42",
+      "tenantId": "699f339a2105a2f3aa77cd51",
+      "name": "John Support",
+      "email": "john@techknowslogic.com",
+      "role": "agent",
+      "status": "active",
+      ...
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `400` | `Validation failed` |
+| `400` | `Invite link is invalid or has expired` |
+| `400` | `Invalid invite token` |
+
+---
+
+### `GET /api/v1/agents/:agentId`
+Get a single agent by ID. Restricted to `owner` and `admin`.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": { "agent": { ...agentObject } }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `404` | `Agent not found` |
+
+---
+
+### `PUT /api/v1/agents/:agentId`
+Update an agent's name or role. Rules:
+- Any authenticated user can update their own name
+- Only `owner` / `admin` can change roles
+- Owner agent cannot be modified
+- `owner` role cannot be assigned via this endpoint
+
+**Request Body**
+```json
+{
+  "name": "John Mensah",
+  "role": "admin"
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Agent updated successfully",
+  "data": { "agent": { ...updatedAgent } }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `403` | `Cannot modify the owner agent` |
+| `403` | `Only owners and admins can change agent roles` |
+| `403` | `You can only update your own profile` |
+| `404` | `Agent not found` |
+
+---
+
+### `DELETE /api/v1/agents/:agentId`
+Remove an agent from the tenant. Restricted to `owner` and `admin`.
+
+**Rules:**
+- Cannot remove the owner agent
+- An agent cannot remove themselves
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Agent removed successfully",
+  "data": {}
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `403` | `Cannot remove the owner agent` |
+| `403` | `You cannot remove yourself` |
+| `404` | `Agent not found` |
+
+---
+
+*Last updated: Phase 3 — Agent Management*

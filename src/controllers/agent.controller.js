@@ -1,0 +1,251 @@
+const { validationResult } = require("express-validator");
+const Agent = require("../models/Agent");
+const Tenant = require("../models/Tenant");
+const { generateOnetimeToken, verifyAccessToken } = require("../utils/jwt");
+const {
+  success,
+  created,
+  error,
+  badRequest,
+  notFound,
+  forbidden,
+} = require("../utils/apiResponse");
+
+// helper — resolve tenantId from req (owner tenant or agent)
+const resolveTenantId = (req) =>
+  (req.tenant?._id || req.agent?.tenantId).toString();
+
+// ─── List Agents ──────────────────────────────────────────────────────────────
+
+const listAgents = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const agents = await Agent.find({ tenantId }).sort({ createdAt: 1 });
+    return success(res, {
+      agents: agents.map((a) => a.toSafeObject()),
+      count: agents.length,
+    });
+  } catch (err) {
+    console.error("listAgents error:", err);
+    return error(res);
+  }
+};
+
+// ─── Get Single Agent ─────────────────────────────────────────────────────────
+
+const getAgent = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const agent = await Agent.findOne({ _id: req.params.agentId, tenantId });
+    if (!agent) return notFound(res, "Agent not found");
+    return success(res, { agent: agent.toSafeObject() });
+  } catch (err) {
+    console.error("getAgent error:", err);
+    return error(res);
+  }
+};
+
+// ─── Invite Agent ─────────────────────────────────────────────────────────────
+
+const inviteAgent = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const tenantId = resolveTenantId(req);
+    const { name, email, role = "agent" } = req.body;
+
+    // Prevent inviting with owner role
+    if (role === "owner") {
+      return badRequest(res, "Cannot assign owner role via invite");
+    }
+
+    // Check if agent already exists on this tenant
+    const existing = await Agent.findOne({ email, tenantId });
+    if (existing) {
+      if (existing.status === "pending") {
+        return badRequest(res, "An invite has already been sent to this email");
+      }
+      return badRequest(res, "An agent with this email already exists");
+    }
+
+    // Generate invite token (24h expiry)
+    const inviteToken = generateOnetimeToken(
+      { tenantId, email, type: "agent_invite" },
+      "24h"
+    );
+    const inviteExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    const agent = await Agent.create({
+      tenantId,
+      name,
+      email,
+      role,
+      status: "pending",
+      inviteToken,
+      inviteExpires,
+    });
+
+    // TODO (Phase 8): send invite email
+    // await emailService.sendAgentInvite(email, name, inviteToken)
+    console.log(`[DEV] Invite token for ${email}: ${inviteToken}`);
+
+    return created(
+      res,
+      { agent: agent.toSafeObject(), inviteToken },
+      "Invite sent successfully"
+    );
+  } catch (err) {
+    console.error("inviteAgent error:", err);
+    return error(res);
+  }
+};
+
+// ─── Accept Invite ────────────────────────────────────────────────────────────
+
+const acceptInvite = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const { token, password } = req.body;
+
+    // Verify the token
+    let decoded;
+    try {
+      decoded = verifyAccessToken(token);
+    } catch {
+      return badRequest(res, "Invite link is invalid or has expired");
+    }
+
+    if (decoded.type !== "agent_invite") {
+      return badRequest(res, "Invalid invite token");
+    }
+
+    // Find the pending agent
+    const agent = await Agent.findOne({
+      email: decoded.email,
+      tenantId: decoded.tenantId,
+      status: "pending",
+      inviteExpires: { $gt: new Date() },
+    }).select("+inviteToken +inviteExpires");
+
+    if (!agent) {
+      return badRequest(res, "Invite link is invalid or has expired");
+    }
+
+    // Activate agent and set password
+    agent.password = password;
+    agent.status = "active";
+    agent.inviteToken = null;
+    agent.inviteExpires = null;
+    await agent.save();
+
+    return success(res, { agent: agent.toSafeObject() }, "Account activated successfully. You can now log in.");
+  } catch (err) {
+    console.error("acceptInvite error:", err);
+    return error(res);
+  }
+};
+
+// ─── Update Agent ─────────────────────────────────────────────────────────────
+
+const updateAgent = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const tenantId = resolveTenantId(req);
+    const { agentId } = req.params;
+    const { name, role } = req.body;
+
+    const agent = await Agent.findOne({ _id: agentId, tenantId });
+    if (!agent) return notFound(res, "Agent not found");
+
+    // Prevent changing the owner's role
+    if (agent.role === "owner") {
+      return forbidden(res, "Cannot modify the owner agent");
+    }
+
+    // Only owner/admin can change roles; agents can only edit themselves
+    const requestorRole = req.tenant ? "owner" : req.agent?.role;
+    const isSelf = req.userId?.toString() === agentId;
+
+    if (role && !["owner", "admin"].includes(requestorRole)) {
+      return forbidden(res, "Only owners and admins can change agent roles");
+    }
+
+    if (!isSelf && !["owner", "admin"].includes(requestorRole)) {
+      return forbidden(res, "You can only update your own profile");
+    }
+
+    if (name) agent.name = name;
+    if (role && role !== "owner") agent.role = role;
+
+    await agent.save();
+    return success(res, { agent: agent.toSafeObject() }, "Agent updated successfully");
+  } catch (err) {
+    console.error("updateAgent error:", err);
+    return error(res);
+  }
+};
+
+// ─── Remove Agent ─────────────────────────────────────────────────────────────
+
+const removeAgent = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const { agentId } = req.params;
+
+    const agent = await Agent.findOne({ _id: agentId, tenantId });
+    if (!agent) return notFound(res, "Agent not found");
+
+    // Cannot remove the owner
+    if (agent.role === "owner") {
+      return forbidden(res, "Cannot remove the owner agent");
+    }
+
+    // Cannot remove yourself
+    if (req.userId?.toString() === agentId) {
+      return forbidden(res, "You cannot remove yourself");
+    }
+
+    await Agent.findByIdAndDelete(agentId);
+    return success(res, {}, "Agent removed successfully");
+  } catch (err) {
+    console.error("removeAgent error:", err);
+    return error(res);
+  }
+};
+
+// ─── Get Own Agent Profile (me) ───────────────────────────────────────────────
+
+const getMe = async (req, res) => {
+  try {
+    // Works for both tenant (owner agent) and agent tokens
+    let agent;
+
+    if (req.userType === "tenant") {
+      // Fetch the owner agent record for this tenant
+      agent = await Agent.findOne({ tenantId: req.tenant._id, role: "owner" });
+    } else {
+      agent = await Agent.findById(req.userId);
+    }
+
+    if (!agent) return notFound(res, "Agent profile not found");
+    return success(res, { agent: agent.toSafeObject() });
+  } catch (err) {
+    console.error("getMe error:", err);
+    return error(res);
+  }
+};
+
+module.exports = {
+  listAgents,
+  getAgent,
+  inviteAgent,
+  acceptInvite,
+  updateAgent,
+  removeAgent,
+  getMe,
+};
