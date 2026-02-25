@@ -781,3 +781,242 @@ Remove an agent from the tenant. Restricted to `owner` and `admin`.
 ---
 
 *Last updated: Phase 3 — Agent Management*
+
+---
+
+## Widget Routes `/api/v1/widget`
+
+> These are the **public-facing routes** called by the embed snippet on visitor websites.
+> `GET /init` and `POST /visitor` are fully public (no auth).
+> Conversation routes require a `visitorToken` issued by `POST /visitor`.
+
+---
+
+### `GET /api/v1/widget/init/:widgetId`
+**Public — no auth required.**
+Called by the snippet on every page load. Returns the widget's display config and current online status.
+
+**URL Params**
+- `widgetId` — the `cf_xxx` widget ID from the property
+
+**Headers (optional)**
+```
+Origin: https://yourwebsite.com   ← used for domain restriction check on pro plan
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "widgetId": "cf_rR30Hgz0FZXdj",
+    "propertyId": "699f35aa4c39fe28e78ffb33",
+    "tenantId": "699f339a2105a2f3aa77cd51",
+    "name": "Techknowslogic Main Site",
+    "settings": {
+      "welcomeMessage": "Hello! How can we help you today?",
+      "offlineMessage": "We're currently offline. Leave us a message and we'll get back to you.",
+      "color": "#10b981",
+      "position": "bottom-left",
+      "autoResponse": {
+        "enabled": false,
+        "message": "Thanks for reaching out! An agent will be with you shortly."
+      },
+      "showBranding": true
+    },
+    "isOnline": false
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `404` | `Widget not found` |
+| `401` | `This widget is not authorized for this domain` *(pro plan, domain restriction enabled)* |
+
+---
+
+### `POST /api/v1/widget/visitor`
+**Public — no auth required.**
+Creates a new visitor session or resumes an existing one using the `visitorId` from `localStorage`.
+Returns a `visitorToken` (30-day JWT) for all subsequent authenticated widget calls.
+
+**Request Body**
+```json
+{
+  "widgetId": "cf_rR30Hgz0FZXdj",
+  "visitorId": "v_a44a16ae-3a5a-415e-89d8-a50aa279586c",
+  "metadata": {
+    "name": "Kwame Mensah",
+    "email": "kwame@example.com"
+  },
+  "browser": "Chrome 121",
+  "os": "macOS",
+  "currentPage": "https://techknowslogic.com/services"
+}
+```
+
+> `visitorId`, `metadata`, `browser`, `os`, `currentPage` are all optional.
+> If `visitorId` is omitted or not found in DB, a new visitor is created with a fresh UUID.
+> `metadata` allows tenants to pre-identify their logged-in users from their own platform.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Visitor session started",
+  "data": {
+    "visitor": {
+      "visitorId": "v_a44a16ae-3a5a-415e-89d8-a50aa279586c",
+      "metadata": {
+        "name": null,
+        "email": null,
+        "phone": null
+      },
+      "isReturning": false
+    },
+    "visitorToken": "<30_day_jwt>",
+    "existingConversation": null
+  }
+}
+```
+
+> If the visitor has an active (pending/open) conversation, `existingConversation` returns:
+> ```json
+> {
+>   "conversationId": "...",
+>   "status": "open",
+>   "unreadByVisitor": 2
+> }
+> ```
+
+> On returning visit: `message` is `"Welcome back"` and `isReturning` is `true`.
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `400` | `widgetId is required` |
+| `404` | `Widget not found` |
+
+---
+
+### `GET /api/v1/widget/conversations`
+Returns the visitor's conversation list (for showing chat history in the widget).
+
+**Headers**
+```
+Authorization: Bearer <visitorToken>
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "conversations": [
+      {
+        "_id": "...",
+        "visitorId": "...",
+        "propertyId": "...",
+        "tenantId": "...",
+        "assignedAgentId": null,
+        "status": "open",
+        "subject": "I need help with my order",
+        "unreadByVisitor": 1,
+        "createdAt": "...",
+        "updatedAt": "..."
+      }
+    ],
+    "count": 1
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `401` | `No visitor token provided` |
+| `401` | `Invalid visitor token` |
+| `404` | `Visitor not found` |
+
+---
+
+### `GET /api/v1/widget/conversations/:conversationId/messages`
+Returns paginated messages for a conversation. Also marks all agent messages as read and resets the visitor's unread counter.
+
+**Headers**
+```
+Authorization: Bearer <visitorToken>
+```
+
+**Query Params**
+| Param | Default | Description |
+|-------|---------|-------------|
+| `page` | `1` | Page number |
+| `limit` | `30` | Messages per page |
+| `since` | — | ISO date — returns only messages after this timestamp (for reconnect catch-up) |
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "messages": [
+      {
+        "_id": "...",
+        "conversationId": "...",
+        "tenantId": "...",
+        "senderId": "v_a44a16ae-...",
+        "senderType": "visitor",
+        "type": "text",
+        "content": "Hi, I need help with my order",
+        "attachments": [],
+        "isRead": true,
+        "readAt": "...",
+        "createdAt": "...",
+        "updatedAt": "..."
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 30,
+      "total": 12,
+      "totalPages": 1
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `401` | `No visitor token provided` |
+| `404` | `Visitor not found` |
+| `404` | `Conversation not found` |
+
+---
+
+## Visitor Token
+
+Issued by `POST /api/v1/widget/visitor`. A JWT with 30-day expiry.
+
+**Payload**
+```json
+{
+  "visitorId": "v_a44a16ae-3a5a-415e-89d8-a50aa279586c",
+  "propertyId": "699f35aa4c39fe28e78ffb33",
+  "type": "visitor",
+  "iat": 1772042788,
+  "exp": 1774634788
+}
+```
+
+The snippet stores this in `localStorage` alongside the `visitorId` and includes it as `Authorization: Bearer <token>` on all authenticated widget API calls.
+
+---
+
+*Last updated: Phase 4 — Widget Public Endpoints*

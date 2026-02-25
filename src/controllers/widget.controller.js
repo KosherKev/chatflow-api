@@ -1,0 +1,239 @@
+const Property   = require("../models/Property");
+const Visitor    = require("../models/Visitor");
+const Conversation = require("../models/Conversation");
+const Message    = require("../models/Message");
+const Agent      = require("../models/Agent");
+const { generateVisitorId } = require("../utils/generators");
+const { generateVisitorToken } = require("../middleware/visitor.middleware");
+const { success, error, notFound, badRequest, unauthorized } = require("../utils/apiResponse");
+
+// ─── GET /widget/init/:widgetId ───────────────────────────────────────────────
+// Called by the snippet on page load. Returns widget config + online status.
+
+const initWidget = async (req, res) => {
+  try {
+    const { widgetId } = req.params;
+
+    const property = await Property.findOne({ widgetId, isActive: true });
+    if (!property) {
+      return notFound(res, "Widget not found");
+    }
+
+    // Domain restriction check (pro plan only)
+    if (
+      property.settings.domainRestrictionEnabled &&
+      property.domain
+    ) {
+      const origin = req.headers.origin || req.headers.referer || "";
+      const allowed = property.domain.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      if (!origin.includes(allowed)) {
+        return unauthorized(res, "This widget is not authorized for this domain");
+      }
+    }
+
+    // Check if any agent is online for this tenant
+    const onlineAgent = await Agent.findOne({
+      tenantId: property.tenantId,
+      isOnline: true,
+      status: "active",
+    });
+
+    // Determine online/offline status considering operating hours (pro)
+    const isOnline = !!onlineAgent;
+
+    // Build the public config — only expose what the snippet needs
+    return success(res, {
+      widgetId: property.widgetId,
+      propertyId: property._id,
+      tenantId: property.tenantId,
+      name: property.name,
+      settings: {
+        welcomeMessage: property.settings.welcomeMessage,
+        offlineMessage: property.settings.offlineMessage,
+        color: property.settings.color,
+        position: property.settings.position,
+        autoResponse: property.settings.autoResponse,
+        // Only expose branding flag so the snippet knows whether to show it
+        showBranding: true, // will be false for pro tenants (Phase 10 polish)
+      },
+      isOnline,
+    });
+  } catch (err) {
+    console.error("initWidget error:", err);
+    return error(res);
+  }
+};
+
+// ─── POST /widget/visitor ─────────────────────────────────────────────────────
+// Called by snippet after init. Creates or resumes a visitor session.
+// Returns a visitorToken the snippet uses for all subsequent authenticated calls.
+
+const registerVisitor = async (req, res) => {
+  try {
+    const { widgetId, visitorId: existingVisitorId, metadata, browser, os, currentPage } = req.body;
+
+    if (!widgetId) return badRequest(res, "widgetId is required");
+
+    const property = await Property.findOne({ widgetId, isActive: true });
+    if (!property) return notFound(res, "Widget not found");
+
+    let visitor;
+    let isReturning = false;
+
+    if (existingVisitorId) {
+      // Try to resume existing visitor session
+      visitor = await Visitor.findOne({
+        visitorId: existingVisitorId,
+        propertyId: property._id,
+      });
+      if (visitor) {
+        isReturning = true;
+        // Update last seen + any new page info
+        visitor.lastSeen = new Date();
+        if (currentPage) visitor.currentPage = currentPage;
+        if (browser)     visitor.browser = browser;
+        if (os)          visitor.os = os;
+        // Merge metadata if tenant pre-filled it (e.g. logged-in user)
+        if (metadata) {
+          if (metadata.name)  visitor.metadata.name  = metadata.name;
+          if (metadata.email) visitor.metadata.email = metadata.email;
+          if (metadata.phone) visitor.metadata.phone = metadata.phone;
+        }
+        await visitor.save();
+      }
+    }
+
+    if (!visitor) {
+      // New visitor — generate a fresh visitorId
+      const newVisitorId = existingVisitorId || generateVisitorId();
+      visitor = await Visitor.create({
+        visitorId:  newVisitorId,
+        propertyId: property._id,
+        tenantId:   property.tenantId,
+        metadata:   metadata || {},
+        browser:    browser || null,
+        os:         os || null,
+        currentPage: currentPage || null,
+      });
+    }
+
+    // Issue visitor token (30-day JWT)
+    const visitorToken = generateVisitorToken(visitor.visitorId, property._id.toString());
+
+    // Fetch any existing open/pending conversation for this visitor on this property
+    const existingConversation = await Conversation.findOne({
+      visitorId:  visitor._id,
+      propertyId: property._id,
+      status:     { $in: ["pending", "open"] },
+    }).sort({ createdAt: -1 });
+
+    return success(res, {
+      visitor: {
+        visitorId:   visitor.visitorId,
+        metadata:    visitor.metadata,
+        isReturning,
+      },
+      visitorToken,
+      existingConversation: existingConversation
+        ? {
+            conversationId: existingConversation._id,
+            status:         existingConversation.status,
+            unreadByVisitor: existingConversation.unreadByVisitor,
+          }
+        : null,
+    }, isReturning ? "Welcome back" : "Visitor session started");
+  } catch (err) {
+    console.error("registerVisitor error:", err);
+    return error(res);
+  }
+};
+
+// ─── GET /widget/conversations ────────────────────────────────────────────────
+// Returns the visitor's conversation list (for the snippet to show history)
+
+const getVisitorConversations = async (req, res) => {
+  try {
+    const { visitorId, propertyId } = req.visitor;
+
+    // Resolve the Visitor document _id from the visitorId string
+    const visitor = await Visitor.findOne({ visitorId, propertyId });
+    if (!visitor) return notFound(res, "Visitor not found");
+
+    const conversations = await Conversation.find({
+      visitorId:  visitor._id,
+      propertyId: visitor.propertyId,
+    })
+      .sort({ updatedAt: -1 })
+      .limit(20);
+
+    return success(res, {
+      conversations,
+      count: conversations.length,
+    });
+  } catch (err) {
+    console.error("getVisitorConversations error:", err);
+    return error(res);
+  }
+};
+
+// ─── GET /widget/conversations/:conversationId/messages ───────────────────────
+// Returns paginated messages for a conversation (visitor-side)
+
+const getConversationMessages = async (req, res) => {
+  try {
+    const { visitorId, propertyId } = req.visitor;
+    const { conversationId } = req.params;
+    const { page = 1, limit = 30, since } = req.query;
+
+    // Verify the conversation belongs to this visitor
+    const visitor = await Visitor.findOne({ visitorId, propertyId });
+    if (!visitor) return notFound(res, "Visitor not found");
+
+    const conversation = await Conversation.findOne({
+      _id:        conversationId,
+      visitorId:  visitor._id,
+      propertyId: visitor.propertyId,
+    });
+    if (!conversation) return notFound(res, "Conversation not found");
+
+    // Build query — support `since` for reconnect catch-up
+    const query = { conversationId };
+    if (since) query.createdAt = { $gt: new Date(since) };
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const messages = await Message.find(query)
+      .sort({ createdAt: 1 })
+      .skip(skip)
+      .limit(parseInt(limit));
+
+    const total = await Message.countDocuments({ conversationId });
+
+    // Mark messages from agents as read since the visitor is viewing them
+    await Message.updateMany(
+      { conversationId, senderType: "agent", isRead: false },
+      { isRead: true, readAt: new Date() }
+    );
+    // Reset unread counter for visitor
+    await Conversation.findByIdAndUpdate(conversationId, { unreadByVisitor: 0 });
+
+    return success(res, {
+      messages,
+      pagination: {
+        page:       parseInt(page),
+        limit:      parseInt(limit),
+        total,
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (err) {
+    console.error("getConversationMessages error:", err);
+    return error(res);
+  }
+};
+
+module.exports = {
+  initWidget,
+  registerVisitor,
+  getVisitorConversations,
+  getConversationMessages,
+};

@@ -38,6 +38,7 @@ app.use("/api/v1/auth", require("./src/routes/auth.routes"));
 app.use("/api/v1/tenant", require("./src/routes/tenant.routes"));
 app.use("/api/v1/properties", require("./src/routes/property.routes"));
 app.use("/api/v1/agents", require("./src/routes/agent.routes"));
+app.use("/api/v1/widget", require("./src/routes/widget.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {

@@ -1,0 +1,53 @@
+const mongoose = require("mongoose");
+
+const conversationSchema = new mongoose.Schema(
+  {
+    visitorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Visitor",
+      required: true,
+    },
+    propertyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Property",
+      required: true,
+    },
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Tenant",
+      required: true,
+    },
+    assignedAgentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Agent",
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: ["pending", "open", "closed"],
+      default: "pending",
+      // pending = visitor started, no agent replied yet
+      // open    = agent has responded, conversation active
+      // closed  = resolved
+    },
+    // First message preview — auto-set on first message
+    subject: {
+      type: String,
+      default: null,
+      maxlength: 100,
+    },
+    unreadByAgent:   { type: Number, default: 0 },
+    unreadByVisitor: { type: Number, default: 0 },
+    closedAt: { type: Date, default: null },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+conversationSchema.index({ tenantId: 1, status: 1 });
+conversationSchema.index({ visitorId: 1 });
+conversationSchema.index({ propertyId: 1 });
+
+const Conversation = mongoose.model("Conversation", conversationSchema);
+module.exports = Conversation;
