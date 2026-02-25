@@ -1,11 +1,14 @@
 require("dotenv").config();
+const http = require("http");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
 const connectDB = require("./src/config/db");
+const initSocket = require("./src/socket/index");
 
 const app = express();
+const httpServer = http.createServer(app);
 
 // ─── Connect Database ─────────────────────────────────────────────────────────
 connectDB();
@@ -39,6 +42,8 @@ app.use("/api/v1/tenant", require("./src/routes/tenant.routes"));
 app.use("/api/v1/properties", require("./src/routes/property.routes"));
 app.use("/api/v1/agents", require("./src/routes/agent.routes"));
 app.use("/api/v1/widget", require("./src/routes/widget.routes"));
+app.use("/api/v1/conversations", require("./src/routes/conversation.routes"));
+app.use("/api/v1/messages", require("./src/routes/message.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -57,10 +62,14 @@ app.use((err, req, res, next) => {
   });
 });
 
+// ─── Init Socket.IO ───────────────────────────────────────────────────────────
+const io = initSocket(httpServer);
+
 // ─── Start Server ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
+httpServer.listen(PORT, () => {
   console.log(`🚀 ChatFlow API running on port ${PORT} [${process.env.NODE_ENV}]`);
+  console.log(`⚡ Socket.IO ready`);
 });
 
-module.exports = app;
+module.exports = { app, io };

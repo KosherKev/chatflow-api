@@ -1,0 +1,253 @@
+const Conversation = require("../../models/Conversation");
+const Message = require("../../models/Message");
+const Agent = require("../../models/Agent");
+const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
+
+/**
+ * Handles all socket events from the dashboard / mobile app (agent side).
+ *
+ * Agent sockets authenticate via handshake auth: { token: "<agentJWT>" }
+ * After auth socket has: socket.agentId, socket.tenantId, socket.agentRole
+ */
+const agentHandler = (io, socket) => {
+  // ── agent:join ───────────────────────────────────────────────────────────────
+  // Agent joins their tenant room and their personal agent room.
+  // Called once on dashboard load.
+  socket.on("agent:join", async () => {
+    try {
+      // Join the tenant-wide room (receives all new conversations + messages)
+      socket.join(tenantRoom(socket.tenantId));
+      // Join personal room for targeted events
+      socket.join(agentRoom(socket.agentId));
+
+      // Mark agent as online in DB
+      await Agent.findByIdAndUpdate(socket.agentId, {
+        isOnline: true,
+        lastSeen: new Date(),
+      });
+
+      // Broadcast presence to all other agents on this tenant
+      socket.to(tenantRoom(socket.tenantId)).emit("agent:online", {
+        agentId: socket.agentId,
+        tenantId: socket.tenantId,
+      });
+
+      socket.emit("agent:joined", {
+        agentId: socket.agentId,
+        tenantId: socket.tenantId,
+      });
+    } catch (err) {
+      console.error("agent:join error", err.message);
+    }
+  });
+
+  // ── agent:join_conversation ──────────────────────────────────────────────────
+  // Agent opens a specific conversation on the dashboard.
+  // Payload: { conversationId }
+  socket.on("agent:join_conversation", async ({ conversationId }) => {
+    try {
+      // Verify the conversation belongs to this agent's tenant
+      const convo = await Conversation.findOne({
+        _id: conversationId,
+        tenantId: socket.tenantId,
+      });
+      if (!convo) return;
+
+      socket.join(conversationRoom(conversationId));
+      socket.emit("agent:conversation_joined", { conversationId });
+
+      // Mark all visitor messages as read since agent opened the conversation
+      await Message.updateMany(
+        { conversationId, senderType: "visitor", isRead: false },
+        { isRead: true, readAt: new Date() }
+      );
+      await Conversation.findByIdAndUpdate(conversationId, { unreadByAgent: 0 });
+
+      // Tell the visitor their messages were read
+      socket.to(conversationRoom(conversationId)).emit("message:read", {
+        conversationId,
+        readBy: "agent",
+      });
+    } catch (err) {
+      console.error("agent:join_conversation error", err.message);
+    }
+  });
+
+  // ── agent:message ────────────────────────────────────────────────────────────
+  // Agent sends a message in a conversation.
+  // Payload: { conversationId, content }
+  socket.on("agent:message", async ({ conversationId, content }) => {
+    try {
+      if (!content?.trim()) return;
+
+      // Verify conversation belongs to tenant
+      const convo = await Conversation.findOne({
+        _id: conversationId,
+        tenantId: socket.tenantId,
+        status: { $in: ["pending", "open"] },
+      });
+      if (!convo) return;
+
+      // If conversation was pending, first agent reply opens it
+      const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
+      if (convo.status === "pending") {
+        updates.$set = {
+          status: "open",
+          assignedAgentId: socket.agentId,
+        };
+      }
+      await Conversation.findByIdAndUpdate(conversationId, updates);
+
+      const message = await Message.create({
+        conversationId,
+        tenantId: socket.tenantId,
+        senderId: socket.agentId,
+        senderType: "agent",
+        type: "text",
+        content: content.trim(),
+      });
+
+      const agent = await Agent.findById(socket.agentId).select("name avatar");
+
+      // Emit to everyone in the conversation room (visitor + other agents)
+      io.to(conversationRoom(conversationId)).emit("message:new", {
+        message: {
+          _id: message._id,
+          conversationId,
+          tenantId: socket.tenantId,
+          senderId: socket.agentId,
+          senderType: "agent",
+          type: "text",
+          content: message.content,
+          attachments: [],
+          isRead: false,
+          createdAt: message.createdAt,
+          agent: agent ? { name: agent.name, avatar: agent.avatar } : null,
+        },
+        conversationId,
+      });
+
+      // Update all agents on tenant about the conversation status change
+      if (convo.status === "pending") {
+        io.to(tenantRoom(socket.tenantId)).emit("conversation:updated", {
+          conversationId,
+          status: "open",
+          assignedAgentId: socket.agentId,
+        });
+      }
+    } catch (err) {
+      console.error("agent:message error", err.message);
+    }
+  });
+
+  // ── agent:typing ─────────────────────────────────────────────────────────────
+  // Payload: { conversationId, isTyping }
+  socket.on("agent:typing", ({ conversationId, isTyping }) => {
+    if (!conversationId) return;
+    socket.to(conversationRoom(conversationId)).emit("agent:typing", {
+      conversationId,
+      agentId: socket.agentId,
+      isTyping: !!isTyping,
+    });
+  });
+
+  // ── agent:read ───────────────────────────────────────────────────────────────
+  // Agent explicitly marks messages as read (e.g. scrolled to bottom)
+  // Payload: { conversationId }
+  socket.on("agent:read", async ({ conversationId }) => {
+    try {
+      if (!conversationId) return;
+
+      await Message.updateMany(
+        { conversationId, senderType: "visitor", isRead: false },
+        { isRead: true, readAt: new Date() }
+      );
+      await Conversation.findByIdAndUpdate(conversationId, { unreadByAgent: 0 });
+
+      socket.to(conversationRoom(conversationId)).emit("message:read", {
+        conversationId,
+        readBy: "agent",
+        agentId: socket.agentId,
+      });
+    } catch (err) {
+      console.error("agent:read error", err.message);
+    }
+  });
+
+  // ── agent:assign ─────────────────────────────────────────────────────────────
+  // Agent assigns a conversation to themselves (or to another agent)
+  // Payload: { conversationId, assignToAgentId? }
+  socket.on("agent:assign", async ({ conversationId, assignToAgentId }) => {
+    try {
+      const targetAgentId = assignToAgentId || socket.agentId;
+
+      // Use findOneAndUpdate with condition to prevent race condition
+      // Only assigns if currently unassigned
+      const convo = await Conversation.findOneAndUpdate(
+        {
+          _id: conversationId,
+          tenantId: socket.tenantId,
+          assignedAgentId: null,
+        },
+        { assignedAgentId: targetAgentId, status: "open" },
+        { new: true }
+      );
+
+      if (!convo) {
+        // Already assigned — emit current assignment back to the agent
+        const current = await Conversation.findById(conversationId);
+        socket.emit("conversation:assign_failed", {
+          conversationId,
+          reason: "Already assigned",
+          assignedAgentId: current?.assignedAgentId,
+        });
+        return;
+      }
+
+      // Notify everyone on the tenant
+      io.to(tenantRoom(socket.tenantId)).emit("conversation:updated", {
+        conversationId,
+        status: "open",
+        assignedAgentId: targetAgentId,
+      });
+
+      // Notify the target agent directly
+      if (assignToAgentId && assignToAgentId !== socket.agentId) {
+        io.to(agentRoom(assignToAgentId)).emit("conversation:assigned_to_you", {
+          conversationId,
+          assignedBy: socket.agentId,
+        });
+      }
+    } catch (err) {
+      console.error("agent:assign error", err.message);
+    }
+  });
+
+  // ── agent:close ──────────────────────────────────────────────────────────────
+  // Payload: { conversationId }
+  socket.on("agent:close", async ({ conversationId }) => {
+    try {
+      const convo = await Conversation.findOneAndUpdate(
+        { _id: conversationId, tenantId: socket.tenantId },
+        { status: "closed", closedAt: new Date() },
+        { new: true }
+      );
+      if (!convo) return;
+
+      io.to(conversationRoom(conversationId)).emit("conversation:closed", {
+        conversationId,
+        closedBy: socket.agentId,
+        closedAt: convo.closedAt,
+      });
+
+      io.to(tenantRoom(socket.tenantId)).emit("conversation:updated", {
+        conversationId,
+        status: "closed",
+      });
+    } catch (err) {
+      console.error("agent:close error", err.message);
+    }
+  });
+};
+
+module.exports = agentHandler;

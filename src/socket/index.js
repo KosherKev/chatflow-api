@@ -1,0 +1,128 @@
+const { Server } = require("socket.io");
+const jwt = require("jsonwebtoken");
+const Agent = require("../models/Agent");
+const Tenant = require("../models/Tenant");
+const visitorHandler = require("./handlers/visitor.handler");
+const agentHandler = require("./handlers/agent.handler");
+const { tenantRoom } = require("./rooms");
+
+/**
+ * Initialise Socket.IO on top of the HTTP server.
+ *
+ * Authentication strategy:
+ *  - Visitor sockets: pass visitorToken in handshake auth
+ *  - Agent sockets:   pass their JWT access token in handshake auth
+ *
+ * Both are verified in the auth middleware before the connection is accepted.
+ * Unrecognised or expired tokens cause an immediate disconnect.
+ */
+const initSocket = (httpServer) => {
+  const io = new Server(httpServer, {
+    cors: {
+      origin: process.env.CLIENT_URL || "*",
+      methods: ["GET", "POST"],
+      credentials: true,
+    },
+    // Ping every 25s, disconnect after 60s of no pong
+    pingInterval: 25000,
+    pingTimeout: 60000,
+  });
+
+  // ── Auth middleware ──────────────────────────────────────────────────────────
+  io.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token;
+      if (!token) return next(new Error("Authentication token required"));
+
+      const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+
+      if (decoded.type === "visitor") {
+        // Visitor socket
+        socket.socketType = "visitor";
+        socket.visitorId = decoded.visitorId;
+        socket.propertyId = decoded.propertyId;
+        return next();
+      }
+
+      if (decoded.type === "agent") {
+        const agent = await Agent.findById(decoded.id).select("+tokenVersion");
+        if (!agent || agent.status !== "active") {
+          return next(new Error("Agent account not found or inactive"));
+        }
+        if (agent.tokenVersion !== decoded.tokenVersion) {
+          return next(new Error("Session expired"));
+        }
+        socket.socketType = "agent";
+        socket.agentId = agent._id.toString();
+        socket.tenantId = agent.tenantId.toString();
+        socket.agentRole = agent.role;
+        socket.agentName = agent.name;
+        return next();
+      }
+
+      if (decoded.type === "tenant") {
+        // Owner logging in via dashboard with their tenant token
+        // Resolve their owner Agent record so they can interact as an agent
+        const tenant = await Tenant.findById(decoded.id).select("+tokenVersion");
+        if (!tenant || !tenant.isActive) {
+          return next(new Error("Tenant account not found or inactive"));
+        }
+        if (tenant.tokenVersion !== decoded.tokenVersion) {
+          return next(new Error("Session expired"));
+        }
+        const ownerAgent = await Agent.findOne({
+          tenantId: tenant._id,
+          role: "owner",
+          status: "active",
+        });
+        if (!ownerAgent) return next(new Error("Owner agent record not found"));
+
+        socket.socketType = "agent";
+        socket.agentId = ownerAgent._id.toString();
+        socket.tenantId = tenant._id.toString();
+        socket.agentRole = "owner";
+        socket.agentName = ownerAgent.name;
+        return next();
+      }
+
+      return next(new Error("Invalid token type"));
+    } catch (err) {
+      if (err.name === "TokenExpiredError") return next(new Error("Token expired"));
+      return next(new Error("Invalid token"));
+    }
+  });
+
+  // ── Connection handler ───────────────────────────────────────────────────────
+  io.on("connection", (socket) => {
+    if (socket.socketType === "visitor") {
+      visitorHandler(io, socket);
+    } else if (socket.socketType === "agent") {
+      agentHandler(io, socket);
+    }
+
+    // ── Disconnect ─────────────────────────────────────────────────────────────
+    socket.on("disconnect", async () => {
+      if (socket.socketType === "agent") {
+        try {
+          await Agent.findByIdAndUpdate(socket.agentId, {
+            isOnline: false,
+            lastSeen: new Date(),
+          });
+
+          // Notify other agents on the tenant that this agent went offline
+          socket.to(tenantRoom(socket.tenantId)).emit("agent:offline", {
+            agentId: socket.agentId,
+            tenantId: socket.tenantId,
+            lastSeen: new Date(),
+          });
+        } catch (err) {
+          console.error("Disconnect handler error:", err.message);
+        }
+      }
+    });
+  });
+
+  return io;
+};
+
+module.exports = initSocket;

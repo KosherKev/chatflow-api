@@ -1020,3 +1020,343 @@ The snippet stores this in `localStorage` alongside the `visitorId` and includes
 ---
 
 *Last updated: Phase 4 — Widget Public Endpoints*
+
+---
+
+## Socket.IO — Real-time Event Reference
+
+> **Connection URL:** `ws://your-api-url` (same host as REST API)
+> **Transport:** WebSocket (falls back to polling)
+> **Auth:** Pass JWT in handshake — `{ auth: { token: "<jwt>" } }`
+
+### Authentication
+
+| Token type | Who sends it | How to get it |
+|---|---|---|
+| `visitorToken` | Widget snippet | `POST /api/v1/widget/visitor` |
+| Agent JWT | Dashboard / mobile app | `POST /api/v1/auth/login` |
+| Tenant JWT | Dashboard owner | `POST /api/v1/auth/login` |
+
+Tenant tokens are automatically resolved to their owner agent record server-side.
+
+**Connection example (visitor):**
+```js
+import { io } from "socket.io-client";
+const socket = io("http://your-api-url", {
+  auth: { token: visitorToken },
+  transports: ["websocket"],
+});
+```
+
+**Connection example (agent/dashboard):**
+```js
+const socket = io("http://your-api-url", {
+  auth: { token: agentAccessToken },
+  transports: ["websocket"],
+});
+```
+
+---
+
+### Room Structure
+
+| Room | Who joins | Purpose |
+|---|---|---|
+| `tenant:{tenantId}` | All active agents of a tenant | New conversations, presence, dashboard updates |
+| `conversation:{conversationId}` | Visitor in that convo + assigned agent | Messages, typing, read receipts |
+| `agent:{agentId}` | Individual agent | Targeted events (e.g. assigned to you) |
+
+---
+
+## Visitor → Server Events
+
+### `visitor:join`
+Join an existing conversation room on reconnect.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83d56981bc3cb29aef" }
+```
+
+**Server emits back to visitor**
+```json
+// event: visitor:joined
+{ "conversationId": "699f3e83d56981bc3cb29aef" }
+```
+
+---
+
+### `visitor:message`
+Send a message. Creates a new conversation if one doesn't exist.
+
+**Payload**
+```json
+{
+  "content": "Hi, I need help with my order!",
+  "widgetId": "cf_rR30Hgz0FZXdj",
+  "conversationId": "699f3e83..." // optional — omit to start a new conversation
+}
+```
+
+**Server emits to `conversation:{id}` and `tenant:{id}`**
+```json
+// event: message:new
+{
+  "message": {
+    "_id": "...",
+    "conversationId": "699f3e83...",
+    "senderId": "v_b12c5183-...",
+    "senderType": "visitor",
+    "type": "text",
+    "content": "Hi, I need help with my order!",
+    "attachments": [],
+    "isRead": false,
+    "createdAt": "2026-02-25T18:10:00.000Z"
+  },
+  "conversationId": "699f3e83..."
+}
+```
+
+**Server emits to `tenant:{id}` (agents only) when conversation is NEW**
+```json
+// event: conversation:new
+{
+  "conversation": {
+    "_id": "699f3e83...",
+    "status": "pending",
+    "subject": "Hi, I need help with my order!",
+    "unreadByAgent": 1,
+    "createdAt": "..."
+  },
+  "visitor": {
+    "visitorId": "v_b12c5183-...",
+    "metadata": { "name": null, "email": null, "phone": null },
+    "browser": "Chrome",
+    "currentPage": "https://mysite.com/shop"
+  }
+}
+```
+
+> If `autoResponse` is enabled and no agent is online, the server also emits a `message:new` with `isAutoResponse: true`.
+
+---
+
+### `visitor:typing`
+Inform agents that the visitor is typing.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83...", "isTyping": true }
+```
+
+**Server forwards to `conversation:{id}`**
+```json
+// event: visitor:typing
+{ "conversationId": "699f3e83...", "isTyping": true }
+```
+
+---
+
+### `visitor:read`
+Mark agent messages as read and reset visitor unread counter.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83..." }
+```
+
+**Server emits to `conversation:{id}`**
+```json
+// event: message:read
+{ "conversationId": "699f3e83...", "readBy": "visitor" }
+```
+
+---
+
+## Agent → Server Events
+
+### `agent:join`
+Called once on dashboard load. Joins tenant room + personal agent room. Sets agent `isOnline: true`.
+
+**Payload:** *(none)*
+
+**Server emits back to agent**
+```json
+// event: agent:joined
+{ "agentId": "699f339a...", "tenantId": "699f339a..." }
+```
+
+**Server emits to other agents in `tenant:{id}`**
+```json
+// event: agent:online
+{ "agentId": "699f339a...", "tenantId": "699f339a..." }
+```
+
+---
+
+### `agent:join_conversation`
+Agent opens a conversation on the dashboard. Joins the conversation room and marks visitor messages as read.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83..." }
+```
+
+**Server emits back to agent**
+```json
+// event: agent:conversation_joined
+{ "conversationId": "699f3e83..." }
+```
+
+**Server emits to `conversation:{id}` (visitor gets read receipt)**
+```json
+// event: message:read
+{ "conversationId": "699f3e83...", "readBy": "agent" }
+```
+
+---
+
+### `agent:message`
+Send a reply. If conversation was `pending`, this flips it to `open` and auto-assigns the agent.
+
+**Payload**
+```json
+{
+  "conversationId": "699f3e83...",
+  "content": "Hi! I'd be happy to help. What's your order number?"
+}
+```
+
+**Server emits to `conversation:{id}`**
+```json
+// event: message:new
+{
+  "message": {
+    "_id": "...",
+    "conversationId": "699f3e83...",
+    "senderId": "699f339a...",
+    "senderType": "agent",
+    "type": "text",
+    "content": "Hi! I'd be happy to help. What's your order number?",
+    "isRead": false,
+    "createdAt": "...",
+    "agent": { "name": "Kevin Afenyo", "avatar": null }
+  },
+  "conversationId": "699f3e83..."
+}
+```
+
+**Server emits to `tenant:{id}` if status changed from pending→open**
+```json
+// event: conversation:updated
+{ "conversationId": "699f3e83...", "status": "open", "assignedAgentId": "699f339a..." }
+```
+
+---
+
+### `agent:typing`
+Inform visitor that the agent is typing.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83...", "isTyping": true }
+```
+
+**Server forwards to `conversation:{id}`**
+```json
+// event: agent:typing
+{ "conversationId": "699f3e83...", "agentId": "699f339a...", "isTyping": true }
+```
+
+---
+
+### `agent:read`
+Mark visitor messages as read explicitly (e.g. agent scrolled to bottom).
+
+**Payload**
+```json
+{ "conversationId": "699f3e83..." }
+```
+
+**Server emits to `conversation:{id}`**
+```json
+// event: message:read
+{ "conversationId": "699f3e83...", "readBy": "agent", "agentId": "699f339a..." }
+```
+
+---
+
+### `agent:assign`
+Assign a conversation to self or another agent. Uses atomic DB update to prevent race conditions.
+
+**Payload**
+```json
+{
+  "conversationId": "699f3e83...",
+  "assignToAgentId": "699f3748..." // optional — omit to assign to self
+}
+```
+
+**Server emits to `tenant:{id}`**
+```json
+// event: conversation:updated
+{ "conversationId": "699f3e83...", "status": "open", "assignedAgentId": "699f3748..." }
+```
+
+**If already assigned, server emits back to requesting agent only**
+```json
+// event: conversation:assign_failed
+{ "conversationId": "...", "reason": "Already assigned", "assignedAgentId": "..." }
+```
+
+**If assigning to another agent, server emits to `agent:{targetAgentId}`**
+```json
+// event: conversation:assigned_to_you
+{ "conversationId": "699f3e83...", "assignedBy": "699f339a..." }
+```
+
+---
+
+### `agent:close`
+Close a conversation.
+
+**Payload**
+```json
+{ "conversationId": "699f3e83..." }
+```
+
+**Server emits to `conversation:{id}`**
+```json
+// event: conversation:closed
+{ "conversationId": "699f3e83...", "closedBy": "699f339a...", "closedAt": "..." }
+```
+
+**Server emits to `tenant:{id}`**
+```json
+// event: conversation:updated
+{ "conversationId": "699f3e83...", "status": "closed" }
+```
+
+---
+
+## Server → Client Events (Summary)
+
+| Event | Emitted to | Trigger |
+|---|---|---|
+| `visitor:joined` | visitor | After `visitor:join` |
+| `agent:joined` | agent | After `agent:join` |
+| `message:new` | `conversation:{id}` + `tenant:{id}` | Any new message |
+| `message:read` | `conversation:{id}` | Either side reads messages |
+| `conversation:new` | `tenant:{id}` | First visitor message |
+| `conversation:updated` | `tenant:{id}` | Status/assignment change |
+| `conversation:closed` | `conversation:{id}` | Agent closes conversation |
+| `conversation:assigned_to_you` | `agent:{id}` | Conversation assigned to agent |
+| `conversation:assign_failed` | requesting agent socket | Assignment race condition |
+| `visitor:typing` | `conversation:{id}` | Visitor typing indicator |
+| `agent:typing` | `conversation:{id}` | Agent typing indicator |
+| `agent:online` | `tenant:{id}` | Agent connects |
+| `agent:offline` | `tenant:{id}` | Agent disconnects |
+
+---
+
+*Last updated: Phase 5 — Socket.IO Real-time Engine*

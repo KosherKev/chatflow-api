@@ -1,0 +1,231 @@
+const Conversation = require("../models/Conversation");
+const Message = require("../models/Message");
+const Visitor = require("../models/Visitor");
+const Agent = require("../models/Agent");
+const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
+
+// helper — resolve tenantId from req
+const resolveTenantId = (req) =>
+  (req.tenant?._id || req.agent?.tenantId).toString();
+
+// ─── List Conversations ───────────────────────────────────────────────────────
+
+const listConversations = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const {
+      status,        // filter: pending | open | closed
+      assignedTo,    // filter: agentId or "me" or "unassigned"
+      propertyId,    // filter by property
+      page = 1,
+      limit = 20,
+      search,        // search by subject
+    } = req.query;
+
+    const query = { tenantId };
+
+    if (status) query.status = status;
+    if (propertyId) query.propertyId = propertyId;
+
+    if (assignedTo === "me") {
+      const agentId = req.agent?._id || null;
+      if (agentId) query.assignedAgentId = agentId;
+    } else if (assignedTo === "unassigned") {
+      query.assignedAgentId = null;
+    } else if (assignedTo) {
+      query.assignedAgentId = assignedTo;
+    }
+
+    if (search) {
+      query.subject = { $regex: search, $options: "i" };
+    }
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const [conversations, total] = await Promise.all([
+      Conversation.find(query)
+        .populate("visitorId", "visitorId metadata browser os currentPage lastSeen")
+        .populate("assignedAgentId", "name email avatar")
+        .populate("propertyId", "name widgetId")
+        .sort({ updatedAt: -1 })
+        .skip(skip)
+        .limit(parseInt(limit)),
+      Conversation.countDocuments(query),
+    ]);
+
+    return success(res, {
+      conversations,
+      pagination: {
+        page: parseInt(page),
+        limit: parseInt(limit),
+        total,
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (err) {
+    console.error("listConversations error:", err);
+    return error(res);
+  }
+};
+
+// ─── Get Single Conversation ──────────────────────────────────────────────────
+
+const getConversation = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+
+    const conversation = await Conversation.findOne({
+      _id: req.params.conversationId,
+      tenantId,
+    })
+      .populate("visitorId", "visitorId metadata browser os currentPage geo lastSeen firstSeen")
+      .populate("assignedAgentId", "name email avatar isOnline")
+      .populate("propertyId", "name widgetId domain settings");
+
+    if (!conversation) return notFound(res, "Conversation not found");
+
+    return success(res, { conversation });
+  } catch (err) {
+    console.error("getConversation error:", err);
+    return error(res);
+  }
+};
+
+// ─── Assign Conversation ──────────────────────────────────────────────────────
+
+const assignConversation = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const { conversationId } = req.params;
+    const { agentId } = req.body;
+
+    if (!agentId) return badRequest(res, "agentId is required");
+
+    // Verify the agent belongs to this tenant
+    const agent = await Agent.findOne({ _id: agentId, tenantId, status: "active" });
+    if (!agent) return notFound(res, "Agent not found or not active");
+
+    // Atomic update — prevents race condition
+    const conversation = await Conversation.findOneAndUpdate(
+      { _id: conversationId, tenantId, assignedAgentId: null },
+      { assignedAgentId: agentId, status: "open" },
+      { new: true }
+    )
+      .populate("assignedAgentId", "name email avatar")
+      .populate("visitorId", "visitorId metadata");
+
+    if (!conversation) {
+      // Already assigned — return current state
+      const current = await Conversation.findOne({ _id: conversationId, tenantId })
+        .populate("assignedAgentId", "name email avatar");
+      if (!current) return notFound(res, "Conversation not found");
+
+      return badRequest(res, "Conversation is already assigned", {
+        assignedAgent: current.assignedAgentId,
+      });
+    }
+
+    return success(res, { conversation }, "Conversation assigned successfully");
+  } catch (err) {
+    console.error("assignConversation error:", err);
+    return error(res);
+  }
+};
+
+// ─── Close Conversation ───────────────────────────────────────────────────────
+
+const closeConversation = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+
+    const conversation = await Conversation.findOneAndUpdate(
+      { _id: req.params.conversationId, tenantId, status: { $ne: "closed" } },
+      { status: "closed", closedAt: new Date() },
+      { new: true }
+    );
+
+    if (!conversation) return notFound(res, "Conversation not found or already closed");
+
+    return success(res, { conversation }, "Conversation closed");
+  } catch (err) {
+    console.error("closeConversation error:", err);
+    return error(res);
+  }
+};
+
+// ─── Reopen Conversation ──────────────────────────────────────────────────────
+
+const reopenConversation = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+
+    const conversation = await Conversation.findOneAndUpdate(
+      { _id: req.params.conversationId, tenantId, status: "closed" },
+      { status: "open", closedAt: null },
+      { new: true }
+    );
+
+    if (!conversation) return notFound(res, "Conversation not found or not closed");
+
+    return success(res, { conversation }, "Conversation reopened");
+  } catch (err) {
+    console.error("reopenConversation error:", err);
+    return error(res);
+  }
+};
+
+// ─── Get Messages for Conversation (Agent side) ───────────────────────────────
+
+const getMessages = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const { conversationId } = req.params;
+    const { page = 1, limit = 30, since } = req.query;
+
+    // Verify conversation belongs to tenant
+    const conversation = await Conversation.findOne({ _id: conversationId, tenantId });
+    if (!conversation) return notFound(res, "Conversation not found");
+
+    const query = { conversationId };
+    if (since) query.createdAt = { $gt: new Date(since) };
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const [messages, total] = await Promise.all([
+      Message.find(query)
+        .sort({ createdAt: 1 })
+        .skip(skip)
+        .limit(parseInt(limit)),
+      Message.countDocuments({ conversationId }),
+    ]);
+
+    // Mark visitor messages as read since agent is fetching them
+    await Message.updateMany(
+      { conversationId, senderType: "visitor", isRead: false },
+      { isRead: true, readAt: new Date() }
+    );
+    await Conversation.findByIdAndUpdate(conversationId, { unreadByAgent: 0 });
+
+    return success(res, {
+      messages,
+      pagination: {
+        page: parseInt(page),
+        limit: parseInt(limit),
+        total,
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (err) {
+    console.error("getMessages error:", err);
+    return error(res);
+  }
+};
+
+module.exports = {
+  listConversations,
+  getConversation,
+  assignConversation,
+  closeConversation,
+  reopenConversation,
+  getMessages,
+};

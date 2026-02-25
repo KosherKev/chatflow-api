@@ -1,0 +1,238 @@
+const jwt = require("jsonwebtoken");
+const Visitor = require("../../models/Visitor");
+const Conversation = require("../../models/Conversation");
+const Message = require("../../models/Message");
+const Property = require("../../models/Property");
+const Agent = require("../../models/Agent");
+const { conversationRoom, tenantRoom } = require("../rooms");
+
+/**
+ * Handles all socket events from the widget (visitor side).
+ *
+ * A visitor socket must authenticate by sending a valid visitorToken
+ * in the handshake auth: { token: "<visitorToken>" }
+ *
+ * After auth the socket is identified by socket.visitorId and socket.propertyId
+ */
+const visitorHandler = (io, socket) => {
+  // ── visitor:join ────────────────────────────────────────────────────────────
+  // Visitor joins (or creates) their conversation room.
+  // Payload: { conversationId? } — optional if resuming
+  socket.on("visitor:join", async ({ conversationId } = {}) => {
+    try {
+      if (conversationId) {
+        // Verify this conversation belongs to the visitor
+        const visitor = await Visitor.findOne({ visitorId: socket.visitorId });
+        if (!visitor) return;
+
+        const convo = await Conversation.findOne({
+          _id: conversationId,
+          visitorId: visitor._id,
+        });
+        if (!convo) return;
+
+        socket.join(conversationRoom(conversationId));
+        socket.currentConversationId = conversationId;
+        socket.emit("visitor:joined", { conversationId });
+      }
+      // If no conversationId provided, visitor is in the widget but hasn't sent
+      // a message yet — no room to join until first message creates a conversation
+    } catch (err) {
+      console.error("visitor:join error", err.message);
+    }
+  });
+
+  // ── visitor:message ──────────────────────────────────────────────────────────
+  // Visitor sends a message. Creates a conversation if one doesn't exist.
+  // Payload: { content, widgetId, conversationId? }
+  socket.on("visitor:message", async ({ content, widgetId, conversationId }) => {
+    try {
+      if (!content?.trim()) return;
+
+      const property = await Property.findOne({ widgetId, isActive: true });
+      if (!property) return;
+
+      const visitor = await Visitor.findOne({
+        visitorId: socket.visitorId,
+        propertyId: property._id,
+      });
+      if (!visitor) return;
+
+      let convo;
+
+      if (conversationId) {
+        convo = await Conversation.findOne({
+          _id: conversationId,
+          visitorId: visitor._id,
+          status: { $in: ["pending", "open"] },
+        });
+      }
+
+      // Create a new conversation if none exists or provided one is closed
+      if (!convo) {
+        convo = await Conversation.create({
+          visitorId: visitor._id,
+          propertyId: property._id,
+          tenantId: property.tenantId,
+          status: "pending",
+          subject: content.substring(0, 100), // first message = subject
+          unreadByAgent: 1,
+        });
+
+        // Join the new conversation room
+        socket.join(conversationRoom(convo._id.toString()));
+        socket.currentConversationId = convo._id.toString();
+
+        // Notify all agents of this tenant about the new conversation
+        io.to(tenantRoom(property.tenantId.toString())).emit("conversation:new", {
+          conversation: {
+            _id: convo._id,
+            visitorId: visitor._id,
+            propertyId: property._id,
+            tenantId: property.tenantId,
+            status: "pending",
+            subject: convo.subject,
+            unreadByAgent: 1,
+            createdAt: convo.createdAt,
+          },
+          visitor: {
+            visitorId: visitor.visitorId,
+            metadata: visitor.metadata,
+            browser: visitor.browser,
+            currentPage: visitor.currentPage,
+          },
+        });
+      } else {
+        // Existing conversation — increment unread for agent
+        await Conversation.findByIdAndUpdate(convo._id, {
+          $inc: { unreadByAgent: 1 },
+          updatedAt: new Date(),
+        });
+
+        // Ensure visitor is in the room
+        if (!socket.currentConversationId) {
+          socket.join(conversationRoom(convo._id.toString()));
+          socket.currentConversationId = convo._id.toString();
+        }
+      }
+
+      // Save the message
+      const message = await Message.create({
+        conversationId: convo._id,
+        tenantId: property.tenantId,
+        senderId: visitor.visitorId,
+        senderType: "visitor",
+        type: "text",
+        content: content.trim(),
+      });
+
+      // Broadcast message to all in the conversation room (visitor + agent)
+      io.to(conversationRoom(convo._id.toString())).emit("message:new", {
+        message: {
+          _id: message._id,
+          conversationId: convo._id,
+          tenantId: property.tenantId,
+          senderId: visitor.visitorId,
+          senderType: "visitor",
+          type: "text",
+          content: message.content,
+          attachments: [],
+          isRead: false,
+          createdAt: message.createdAt,
+        },
+        conversationId: convo._id,
+      });
+
+      // Also push to tenant room so agents see it in real time on dashboard
+      io.to(tenantRoom(property.tenantId.toString())).emit("message:new", {
+        message: {
+          _id: message._id,
+          conversationId: convo._id,
+          tenantId: property.tenantId,
+          senderId: visitor.visitorId,
+          senderType: "visitor",
+          type: "text",
+          content: message.content,
+          isRead: false,
+          createdAt: message.createdAt,
+        },
+        conversationId: convo._id,
+      });
+
+      // Auto-response (pro feature) — if enabled and no agent is online
+      const onlineAgent = await Agent.findOne({
+        tenantId: property.tenantId,
+        isOnline: true,
+        status: "active",
+      });
+
+      if (!onlineAgent && property.settings.autoResponse?.enabled) {
+        const autoMsg = await Message.create({
+          conversationId: convo._id,
+          tenantId: property.tenantId,
+          senderId: "system",
+          senderType: "agent",
+          type: "text",
+          content: property.settings.autoResponse.message,
+          isRead: false,
+        });
+
+        await Conversation.findByIdAndUpdate(convo._id, {
+          $inc: { unreadByVisitor: 1 },
+        });
+
+        io.to(conversationRoom(convo._id.toString())).emit("message:new", {
+          message: {
+            _id: autoMsg._id,
+            conversationId: convo._id,
+            senderId: "system",
+            senderType: "agent",
+            type: "text",
+            content: autoMsg.content,
+            isRead: false,
+            createdAt: autoMsg.createdAt,
+          },
+          conversationId: convo._id,
+          isAutoResponse: true,
+        });
+      }
+    } catch (err) {
+      console.error("visitor:message error", err.message);
+    }
+  });
+
+  // ── visitor:typing ───────────────────────────────────────────────────────────
+  // Payload: { conversationId, isTyping }
+  socket.on("visitor:typing", ({ conversationId, isTyping }) => {
+    if (!conversationId) return;
+    socket.to(conversationRoom(conversationId)).emit("visitor:typing", {
+      conversationId,
+      isTyping: !!isTyping,
+    });
+  });
+
+  // ── visitor:read ─────────────────────────────────────────────────────────────
+  // Visitor has read messages — reset unread counter
+  // Payload: { conversationId }
+  socket.on("visitor:read", async ({ conversationId }) => {
+    try {
+      if (!conversationId) return;
+
+      await Message.updateMany(
+        { conversationId, senderType: "agent", isRead: false },
+        { isRead: true, readAt: new Date() }
+      );
+      await Conversation.findByIdAndUpdate(conversationId, { unreadByVisitor: 0 });
+
+      // Tell agents in this conversation that visitor has read
+      socket.to(conversationRoom(conversationId)).emit("message:read", {
+        conversationId,
+        readBy: "visitor",
+      });
+    } catch (err) {
+      console.error("visitor:read error", err.message);
+    }
+  });
+};
+
+module.exports = visitorHandler;
