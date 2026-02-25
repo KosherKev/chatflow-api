@@ -17,7 +17,10 @@ router.get("/:conversationId", conversationController.getConversation);
 // PUT /api/v1/conversations/:conversationId/assign
 router.put(
   "/:conversationId/assign",
-  [body("agentId").notEmpty().withMessage("agentId is required")],
+  [
+    body("agentId").notEmpty().withMessage("agentId is required"),
+    body("force").optional().isBoolean().withMessage("force must be a boolean"),
+  ],
   conversationController.assignConversation
 );
 

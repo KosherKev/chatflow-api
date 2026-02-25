@@ -1360,3 +1360,336 @@ Close a conversation.
 ---
 
 *Last updated: Phase 5 — Socket.IO Real-time Engine*
+
+---
+
+## Conversation Routes `/api/v1/conversations`
+
+> All routes require `Authorization: Bearer <access_token>` (agent or tenant token)
+
+---
+
+### `GET /api/v1/conversations`
+List all conversations for the tenant. Supports filtering, search, and pagination.
+
+**Query Parameters**
+| Param | Type | Description |
+|---|---|---|
+| `status` | string | Filter: `pending`, `open`, `closed` |
+| `assignedTo` | string | `me`, `unassigned`, or a specific `agentId` |
+| `propertyId` | string | Filter by property |
+| `search` | string | Case-insensitive search on subject |
+| `page` | number | Page number (default: `1`) |
+| `limit` | number | Results per page (default: `20`) |
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "conversations": [
+      {
+        "_id": "699f3e83d56981bc3cb29aef",
+        "status": "open",
+        "subject": "Hi, I need help with my order!",
+        "unreadByAgent": 1,
+        "unreadByVisitor": 0,
+        "createdAt": "2026-02-25T18:25:07.150Z",
+        "updatedAt": "2026-02-25T18:35:20.206Z",
+        "visitorId": {
+          "visitorId": "v_b12c5183-...",
+          "metadata": { "name": null, "email": null, "phone": null },
+          "browser": null,
+          "currentPage": null,
+          "lastSeen": "2026-02-25T18:25:07.150Z"
+        },
+        "assignedAgentId": {
+          "_id": "699f339a...",
+          "name": "Kevin Afenyo",
+          "email": "kevin@techknowslogic.com",
+          "avatar": null
+        },
+        "propertyId": {
+          "name": "Techknowslogic Main Site",
+          "widgetId": "cf_rR30Hgz0FZXdj"
+        }
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 20,
+      "total": 1,
+      "totalPages": 1
+    }
+  }
+}
+```
+
+---
+
+### `GET /api/v1/conversations/:conversationId`
+Get a single conversation with fully populated visitor, agent, and property details.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "data": {
+    "conversation": {
+      "_id": "699f3e83...",
+      "status": "open",
+      "subject": "Hi, I need help with my order!",
+      "unreadByAgent": 0,
+      "unreadByVisitor": 0,
+      "visitorId": {
+        "visitorId": "v_b12c5183-...",
+        "metadata": { "name": null, "email": null, "phone": null },
+        "browser": null,
+        "os": null,
+        "currentPage": null,
+        "geo": { "country": null, "city": null },
+        "firstSeen": "2026-02-25T18:25:07.150Z",
+        "lastSeen": "2026-02-25T18:25:07.150Z"
+      },
+      "assignedAgentId": {
+        "_id": "699f339a...",
+        "name": "Kevin Afenyo",
+        "email": "kevin@techknowslogic.com",
+        "avatar": null,
+        "isOnline": false
+      },
+      "propertyId": {
+        "name": "Techknowslogic Main Site",
+        "widgetId": "cf_rR30Hgz0FZXdj",
+        "domain": "techknowslogic.com",
+        "settings": { "color": "#10b981", "position": "bottom-left", ... }
+      }
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `404` | `Conversation not found` |
+
+---
+
+### `PUT /api/v1/conversations/:conversationId/assign`
+Assign a conversation to an agent. Uses an atomic update to prevent race conditions — by default only assigns if currently unassigned. Pass `force: true` to reassign.
+
+**Request Body**
+```json
+{
+  "agentId": "699f339a2105a2f3aa77cd53",
+  "force": false
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Conversation assigned successfully",
+  "data": {
+    "conversation": {
+      "_id": "699f3e83...",
+      "status": "open",
+      "assignedAgentId": {
+        "_id": "699f339a...",
+        "name": "Kevin Afenyo",
+        "email": "kevin@techknowslogic.com",
+        "avatar": null
+      },
+      ...
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `400` | `Conversation is already assigned. Use force:true to reassign.` |
+| `404` | `Conversation not found` |
+| `404` | `Agent not found or not active` |
+
+---
+
+### `PUT /api/v1/conversations/:conversationId/close`
+Close an open or pending conversation.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Conversation closed",
+  "data": {
+    "conversation": { "_id": "...", "status": "closed", "closedAt": "2026-02-25T18:40:00.000Z", ... }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `404` | `Conversation not found or already closed` |
+
+---
+
+### `PUT /api/v1/conversations/:conversationId/reopen`
+Reopen a closed conversation.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Conversation reopened",
+  "data": {
+    "conversation": { "_id": "...", "status": "open", "closedAt": null, ... }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `404` | `Conversation not found or not closed` |
+
+---
+
+### `GET /api/v1/conversations/:conversationId/messages`
+Get paginated messages for a conversation (agent-side). Automatically marks visitor messages as read and resets the agent's unread counter.
+
+**Query Parameters**
+| Param | Default | Description |
+|---|---|---|
+| `page` | `1` | Page number |
+| `limit` | `30` | Messages per page |
+| `since` | — | ISO datetime — returns only messages **after** this timestamp (for reconnect catch-up). Note: `pagination.total` reflects the full count of all messages, not the filtered count. |
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "data": {
+    "messages": [
+      {
+        "_id": "699f3e83...",
+        "conversationId": "699f3e83...",
+        "tenantId": "699f339a...",
+        "senderId": "v_b12c5183-...",
+        "senderType": "visitor",
+        "type": "text",
+        "content": "Hi, I need help with my order!",
+        "attachments": [],
+        "isRead": true,
+        "readAt": "2026-02-25T18:36:00.000Z",
+        "createdAt": "2026-02-25T18:25:07.154Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 30,
+      "total": 4,
+      "totalPages": 1
+    }
+  }
+}
+```
+
+---
+
+## Message Routes `/api/v1/messages`
+
+---
+
+### `POST /api/v1/messages`
+Send a message via REST. This is the **Socket.IO fallback** — use the socket for real-time delivery. Accepts both agent tokens and visitor tokens.
+
+**Headers**
+```
+Authorization: Bearer <agentToken>   — for agent/owner sending
+Authorization: Bearer <visitorToken> — for visitor sending
+```
+
+**Request Body**
+```json
+{
+  "conversationId": "699f3e83...",
+  "content": "This is a REST fallback message",
+  "type": "text"
+}
+```
+
+**Validation**
+- `conversationId` — required
+- `content` — required, non-empty
+- `type` — optional, `text` | `image` | `file` (default: `text`)
+
+**Behaviour**
+- If sent by an **agent**: marks conversation as `open` on first reply, auto-assigns agent if `pending`
+- If sent by a **visitor**: must send their `visitorToken` — the `conversationId` must belong to that visitor
+
+**Response `201`**
+```json
+{
+  "status": "success",
+  "message": "Message sent",
+  "data": {
+    "message": {
+      "_id": "699f4a12...",
+      "conversationId": "699f3e83...",
+      "tenantId": "699f339a...",
+      "senderId": "699f339a...",
+      "senderType": "agent",
+      "type": "text",
+      "content": "REST fallback reply from agent",
+      "attachments": [],
+      "isRead": false,
+      "readAt": null,
+      "createdAt": "2026-02-25T18:36:13.968Z"
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `400` | `conversationId is required` |
+| `400` | `content is required` |
+| `404` | `Conversation not found or closed` |
+| `404` | `Visitor not found` |
+
+---
+
+### `PUT /api/v1/messages/:messageId/read`
+Mark a specific message as read. Agent/tenant tokens only.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Message marked as read",
+  "data": {
+    "message": {
+      "_id": "...",
+      "isRead": true,
+      "readAt": "2026-02-25T18:40:00.000Z",
+      ...
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `404` | `Message not found` |
+
+---
+
+*Last updated: Phase 6 — Conversations & Messages REST API*

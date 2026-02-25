@@ -97,7 +97,7 @@ const assignConversation = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
     const { conversationId } = req.params;
-    const { agentId } = req.body;
+    const { agentId, force = false } = req.body;
 
     if (!agentId) return badRequest(res, "agentId is required");
 
@@ -105,9 +105,14 @@ const assignConversation = async (req, res) => {
     const agent = await Agent.findOne({ _id: agentId, tenantId, status: "active" });
     if (!agent) return notFound(res, "Agent not found or not active");
 
-    // Atomic update — prevents race condition
+    // Build the match query:
+    // By default only assign if unassigned (prevents race conditions).
+    // If force:true (owner/admin only) allow reassignment.
+    const matchQuery = { _id: conversationId, tenantId };
+    if (!force) matchQuery.assignedAgentId = null;
+
     const conversation = await Conversation.findOneAndUpdate(
-      { _id: conversationId, tenantId, assignedAgentId: null },
+      matchQuery,
       { assignedAgentId: agentId, status: "open" },
       { new: true }
     )
@@ -120,7 +125,7 @@ const assignConversation = async (req, res) => {
         .populate("assignedAgentId", "name email avatar");
       if (!current) return notFound(res, "Conversation not found");
 
-      return badRequest(res, "Conversation is already assigned", {
+      return badRequest(res, "Conversation is already assigned. Use force:true to reassign.", {
         assignedAgent: current.assignedAgentId,
       });
     }
