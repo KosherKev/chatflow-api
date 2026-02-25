@@ -1693,3 +1693,156 @@ Mark a specific message as read. Agent/tenant tokens only.
 ---
 
 *Last updated: Phase 6 — Conversations & Messages REST API*
+
+---
+
+## Upload Routes `/api/v1/upload`
+
+> **Pro plan only** — file/image uploads are a paid feature.
+> Accepts both agent tokens (dashboard) and visitor tokens (widget).
+
+### Setup — Cloudinary Environment Variables
+```
+CLOUDINARY_CLOUD_NAME=your_cloud_name
+CLOUDINARY_API_KEY=your_api_key
+CLOUDINARY_API_SECRET=your_api_secret
+```
+
+---
+
+### `POST /api/v1/upload`
+Upload a file or image attachment and create a message in a conversation.
+
+**Headers**
+```
+Authorization: Bearer <agentToken>    — for agent/owner sending
+Authorization: Bearer <visitorToken>  — for visitor sending
+Content-Type: multipart/form-data
+```
+
+**Form Fields**
+| Field | Required | Description |
+|---|---|---|
+| `file` | ✅ | The file to upload |
+| `conversationId` | ✅ | Conversation to attach the message to |
+| `content` | — | Optional caption/text alongside the file |
+
+**Allowed File Types**
+| Category | MIME types | Max size |
+|---|---|---|
+| Images | `image/jpeg`, `image/png`, `image/gif`, `image/webp` | 5 MB |
+| Documents | `application/pdf`, `.doc`, `.docx`, `.xls`, `.xlsx`, `text/plain`, `text/csv` | 10 MB |
+
+**Cloudinary Organisation**
+Files are stored under: `chatflow/{tenantId}/images/` or `chatflow/{tenantId}/files/`
+Images receive automatic quality and format optimisation (`quality: auto`, `fetch_format: auto`).
+
+**Response `201`**
+```json
+{
+  "status": "success",
+  "message": "File uploaded and message sent",
+  "data": {
+    "message": {
+      "_id": "699f4c22...",
+      "conversationId": "699f3e83...",
+      "tenantId": "699f339a...",
+      "senderId": "699f339a...",
+      "senderType": "agent",
+      "type": "image",
+      "content": "Here is the screenshot",
+      "attachments": [
+        {
+          "url": "https://res.cloudinary.com/your-cloud/image/upload/chatflow/.../filename.jpg",
+          "publicId": "chatflow/699f339a.../images/abc123",
+          "type": "image",
+          "name": "screenshot.jpg",
+          "size": 245760
+        }
+      ],
+      "isRead": false,
+      "readAt": null,
+      "createdAt": "2026-02-25T19:00:00.000Z"
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `400` | `No file uploaded. Use field name 'file'.` |
+| `400` | `conversationId is required` |
+| `400` | `File type '...' is not allowed` |
+| `400` | `Image files must be under 5 MB` |
+| `403` | `This feature requires a Pro plan` |
+| `404` | `Conversation not found or closed` |
+| `404` | `Visitor not found` |
+
+---
+
+### `DELETE /api/v1/upload/:messageId`
+Delete an attachment from Cloudinary and clear it from the message. Agent/tenant token only.
+
+**Permission rules:**
+- A tenant owner can delete any attachment on their tenant
+- An agent can only delete attachments from messages they sent
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Attachment deleted successfully",
+  "data": {
+    "message": {
+      "_id": "699f4c22...",
+      "type": "text",
+      "content": "[attachment deleted]",
+      "attachments": [],
+      ...
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|---|---|
+| `400` | `Message has no attachments` |
+| `403` | `You can only delete your own attachments` |
+| `404` | `Message not found` |
+
+---
+
+### Socket.IO Integration for File Messages
+
+When a file is uploaded via `POST /api/v1/upload`, the message is saved to the database but **not automatically broadcast via Socket.IO**. The dashboard/widget should listen for HTTP response and emit it themselves, or poll for new messages. In a future phase, the upload endpoint can optionally emit to the conversation room after saving.
+
+The `message:new` event payload for file/image messages looks like:
+
+```json
+{
+  "message": {
+    "_id": "...",
+    "conversationId": "...",
+    "senderType": "agent",
+    "type": "image",
+    "content": "Here is the screenshot",
+    "attachments": [
+      {
+        "url": "https://res.cloudinary.com/...",
+        "publicId": "chatflow/.../abc123",
+        "type": "image",
+        "name": "screenshot.jpg",
+        "size": 245760
+      }
+    ],
+    "isRead": false,
+    "createdAt": "..."
+  }
+}
+```
+
+---
+
+*Last updated: Phase 7 — Media Uploads (Cloudinary)*

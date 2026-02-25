@@ -44,6 +44,7 @@ app.use("/api/v1/agents", require("./src/routes/agent.routes"));
 app.use("/api/v1/widget", require("./src/routes/widget.routes"));
 app.use("/api/v1/conversations", require("./src/routes/conversation.routes"));
 app.use("/api/v1/messages", require("./src/routes/message.routes"));
+app.use("/api/v1/upload", require("./src/routes/upload.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {

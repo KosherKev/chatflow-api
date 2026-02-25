@@ -1,19 +1,41 @@
 const { forbidden } = require("../utils/apiResponse");
-const Property = require("../models/Property");
 
 /**
  * Gates a route to pro plan only.
- * Usage: router.post("/route", protect, requirePro, controller)
+ * Works for:
+ *  - Tenant tokens  → req.tenant.plan
+ *  - Agent tokens   → look up tenant from req.agent.tenantId
+ *  - Visitor tokens → look up tenant from the property the visitor belongs to
  */
-const requirePro = (req, res, next) => {
-  const plan = req.tenant?.plan || null;
+const requirePro = async (req, res, next) => {
+  try {
+    let plan = null;
 
-  // Agents don't have a plan directly — resolve from their tenant
-  // (For agent requests, tenantId is on req.agent.tenantId — handled by requireTenantMatch)
-  if (plan !== "pro") {
-    return forbidden(res, "This feature requires a Pro plan");
+    if (req.tenant) {
+      plan = req.tenant.plan;
+    } else if (req.agent) {
+      const Tenant = require("../models/Tenant");
+      const tenant = await Tenant.findById(req.agent.tenantId).select("plan");
+      plan = tenant?.plan;
+    } else if (req.visitor) {
+      // Visitor context: resolve tenant via property
+      const Property = require("../models/Property");
+      const Tenant = require("../models/Tenant");
+      const property = await Property.findById(req.visitor.propertyId).select("tenantId");
+      if (property) {
+        const tenant = await Tenant.findById(property.tenantId).select("plan");
+        plan = tenant?.plan;
+      }
+    }
+
+    if (plan !== "pro") {
+      return forbidden(res, "This feature requires a Pro plan");
+    }
+    next();
+  } catch (err) {
+    console.error("requirePro error:", err);
+    return require("../utils/apiResponse").error(res, "Could not verify plan");
   }
-  next();
 };
 
 /**
