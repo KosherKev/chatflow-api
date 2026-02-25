@@ -1845,7 +1845,7 @@ The `message:new` event payload for file/image messages looks like:
 
 ---
 
-*Last updated: Phase 8 — Email Notifications*
+*Last updated: Phase 7 — Media Uploads (Cloudinary)*
 
 ---
 
@@ -2018,3 +2018,169 @@ All 9 tests passed ✅
 ---
 
 *Last updated: Phase 8 — Email Notifications*
+
+---
+
+## Embed Widget — Phase 9
+
+### `chatflow.js`
+
+The self-contained browser widget. A single vanilla JS file — no framework, no build step, no external dependencies except Socket.IO (loaded from CDN at runtime).
+
+**Served at:** `GET /widget/chatflow.js`
+**Test page:** `GET /widget/test.html`
+
+---
+
+### Embed Snippet
+
+Paste before `</body>` on any page:
+
+```html
+<script>
+  window.ChatFlowConfig = { widgetId: "cf_your_widget_id" };
+</script>
+<script src="https://your-api.chatflow.app/widget/chatflow.js" async></script>
+```
+
+#### `ChatFlowConfig` Options
+
+| Option | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `widgetId` | `string` | ✅ | — | Property widget ID from the dashboard |
+| `apiBase` | `string` | — | Auto-detected from script `src` | Override the API base URL |
+
+`apiBase` auto-detects by reading the `src` attribute of the script tag that loaded `chatflow.js`. If the script is loaded dynamically or from a CDN with a different domain, set it explicitly.
+
+---
+
+### Boot Sequence
+
+The widget runs through this sequence automatically on every page load:
+
+```
+1. GET /api/v1/widget/init/:widgetId       → load config, colour, welcome message, online status
+2. Build DOM                               → inject <style>, render bubble + panel
+3. POST /api/v1/widget/visitor             → create or resume visitor session (visitorToken)
+4. Load Socket.IO from CDN                 → cdn.socket.io/4.7.5/socket.io.min.js
+5. socket.connect({ auth: { token } })     → authenticate visitor socket
+6. If returning visitor + conversationId:
+     GET /api/v1/widget/conversations/:id/messages  → load history
+     socket.emit("visitor:join", { conversationId }) → rejoin room
+```
+
+All steps are async and non-blocking. The widget is functional before history loads.
+
+---
+
+### Visitor Identity & Persistence
+
+The widget stores everything in `localStorage`, keyed per `widgetId` so multiple properties on the same page don't collide:
+
+| Key | Value | Description |
+|---|---|---|
+| `cf_vid_{widgetId}` | `visitorId` string | Persists visitor identity across sessions |
+| `cf_vt_{widgetId}` | `visitorToken` JWT | 30-day token for auth on API + socket |
+| `cf_cid_{widgetId}` | `conversationId` | Active conversation to rejoin |
+| `cf_lts_{widgetId}` | ISO timestamp | Timestamp of last received message (for catch-up) |
+
+On reconnect after a disconnect, the widget uses the `since` query parameter on the messages endpoint to fetch only messages received while offline — no full history reload needed.
+
+---
+
+### Socket.IO Events (Widget Side)
+
+#### Emitted by the Widget
+
+| Event | Payload | When |
+|---|---|---|
+| `visitor:join` | `{ conversationId }` | On connect, when resuming an existing conversation |
+| `visitor:message` | `{ content, widgetId, conversationId? }` | When visitor sends a message |
+| `visitor:typing` | `{ conversationId, isTyping: true/false }` | On textarea input (debounced 2s) |
+| `visitor:read` | `{ conversationId }` | On panel open, on panel click, after message:new |
+
+#### Received by the Widget
+
+| Event | What the Widget Does |
+|---|---|
+| `message:new` | Renders the agent message bubble; updates unread badge if panel is closed |
+| `agent:typing` | Shows the 3-dot animated typing indicator; auto-hides after 4s |
+| `conversation:closed` | Renders system message "This conversation has been closed", disables input |
+| `message:read` | Reserved for read tick UI (future) |
+
+---
+
+### UI Components
+
+```
+#cf-widget              Root wrapper (appended to <body>)
+  #cf-badge             Unread count pill (shown when panel is closed)
+  #cf-bubble            FAB toggle button (chat icon / close icon)
+  #cf-panel             Sliding chat panel
+    #cf-header            Coloured header: agent avatar, name, online status, close button
+    #cf-loading           Spinner shown while fetching history
+    #cf-messages          Scrollable message list
+      #cf-welcome           Welcome text (removed on first message)
+      .cf-msg               Message bubble (cf-visitor / cf-agent)
+        .cf-msg-bubble
+        .cf-msg-time
+      .cf-msg-system        Centered system messages (conversation closed, etc.)
+      #cf-typing            Animated 3-dot typing indicator
+    #cf-footer
+      #cf-notice            Yellow warning bar (connection issues)
+      #cf-input-row
+        #cf-input           Auto-resizing textarea
+        #cf-send            Send button
+      #cf-branding          "Powered by ChatFlow" (hidden for pro tenants in future)
+```
+
+---
+
+### Styling
+
+All CSS is injected into `<head>` as a `<style id="cf-styles">` tag at widget init time. The widget's accent colour (from `config.settings.color`) is substituted throughout. All selectors are scoped to `#cf-widget` and its children — zero risk of polluting the host page's styles.
+
+The panel uses CSS transitions for open/close animation (`scale + translateY + opacity`). On viewports narrower than 480px the panel switches to full-screen mode (100vw × 100vh, no border radius, bottom-anchored).
+
+---
+
+### Reconnection & Resilience
+
+- Socket.IO is configured with `reconnection: true`, up to 10 attempts with a 2-second delay between retries.
+- On `disconnect` the notice bar slides in: *"Connection lost. Reconnecting…"*
+- On `reconnect` the notice bar hides and the widget fetches missed messages using the `since` catch-up endpoint.
+- If Socket.IO CDN fails to load, the UI still renders fully but sends show a "Chat unavailable" notice in the notice bar.
+- All `fetch()` calls are wrapped in `.catch()` — network errors show the notice bar but never crash the page.
+
+---
+
+### File Reference
+
+| File | Location | Description |
+|---|---|---|
+| `chatflow.js` | `public/widget/chatflow.js` | The embeddable widget (35 KB, unminified) |
+| `test.html` | `public/widget/test.html` | Dev test page — auto-loads widgetId from API |
+
+Both files served as static assets from `GET /widget/*` via `express.static("public/widget")`.
+
+---
+
+### Phase 9 Test Results
+
+All 9 E2E steps passed ✅
+
+| # | Test | Result |
+|---|---|---|
+| 1 | `GET /widget/chatflow.js` — served with correct Content-Type | ✅ 200, `text/javascript`, 35 KB |
+| 2 | `GET /widget/test.html` — test page served | ✅ 200 |
+| 3 | `node --check chatflow.js` — syntax validation | ✅ valid |
+| 4 | `GET /widget/init/:widgetId` — config loaded | ✅ name, color, isOnline returned |
+| 5 | `POST /widget/visitor` — visitor registered, token issued | ✅ visitorToken 275 chars |
+| 6 | Socket.IO connect with visitorToken | ✅ connected |
+| 7 | `visitor:message` emitted → `message:new` received | ✅ conversationId created |
+| 8 | `GET /widget/conversations/:id/messages` — history fetch | ✅ 1 message returned |
+| 9 | Since-based catch-up (reconnect simulation) | ✅ 0 new messages (correct) |
+
+---
+
+*Last updated: Phase 9 — Embed Widget (chatflow.js)*

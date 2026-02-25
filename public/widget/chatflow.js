@@ -1,0 +1,786 @@
+/*!
+ * chatflow.js — Self-contained embed widget
+ * Phase 9 | ChatFlow Live Chat
+ *
+ * Usage:
+ *   <script>
+ *     window.ChatFlowConfig = { widgetId: "cf_xxxxxxxxxxxx" };
+ *   </script>
+ *   <script src="https://your-api.chatflow.app/widget/chatflow.js" async></script>
+ */
+(function (window, document) {
+  "use strict";
+
+  // ── Guard: only run once ────────────────────────────────────────────────────
+  if (window.__ChatFlow) return;
+  window.__ChatFlow = true;
+
+  // ── Config ──────────────────────────────────────────────────────────────────
+  var cfg = window.ChatFlowConfig || {};
+  var WIDGET_ID  = cfg.widgetId;
+  var API_BASE   = cfg.apiBase   || _detectApiBase();
+  var SOCKET_IO_CDN = "https://cdn.socket.io/4.7.5/socket.io.min.js";
+
+  if (!WIDGET_ID) {
+    console.warn("[ChatFlow] window.ChatFlowConfig.widgetId is required");
+    return;
+  }
+
+  // Detect API base from the script tag's src if not explicitly configured
+  function _detectApiBase() {
+    var scripts = document.querySelectorAll("script[src]");
+    for (var i = 0; i < scripts.length; i++) {
+      var src = scripts[i].src;
+      if (src.indexOf("chatflow.js") !== -1) {
+        return src.replace(/\/widget\/chatflow\.js.*$/, "");
+      }
+    }
+    return "http://localhost:3500";
+  }
+
+  // ── Storage helpers ─────────────────────────────────────────────────────────
+  var LS_VISITOR_ID    = "cf_vid_" + WIDGET_ID;
+  var LS_VISITOR_TOKEN = "cf_vt_"  + WIDGET_ID;
+  var LS_CONV_ID       = "cf_cid_" + WIDGET_ID;
+  var LS_LAST_MSG_TS   = "cf_lts_" + WIDGET_ID;
+
+  function lsGet(k)    { try { return localStorage.getItem(k); }    catch(e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); }        catch(e) {} }
+  function lsDel(k)    { try { localStorage.removeItem(k); }         catch(e) {} }
+
+  // ── State ───────────────────────────────────────────────────────────────────
+  var state = {
+    open:           false,
+    ready:          false,       // widget config loaded
+    connected:      false,       // socket connected
+    visitorId:      lsGet(LS_VISITOR_ID),
+    visitorToken:   lsGet(LS_VISITOR_TOKEN),
+    conversationId: lsGet(LS_CONV_ID),
+    lastMsgTs:      lsGet(LS_LAST_MSG_TS),
+    agentTyping:    false,
+    agentTypingTimer: null,
+    typingTimer:    null,
+    unread:         0,
+    config:         null,
+    socket:         null,
+    messages:       [],
+  };
+
+  // ── CSS ─────────────────────────────────────────────────────────────────────
+  var CSS = [
+    /* Reset scoped to our widget root */
+    "#cf-widget, #cf-widget * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }",
+
+    /* Bubble FAB */
+    "#cf-bubble { position: fixed; z-index: 2147483640; width: 56px; height: 56px;",
+    "  border-radius: 50%; border: none; cursor: pointer; display: flex;",
+    "  align-items: center; justify-content: center;",
+    "  box-shadow: 0 4px 16px rgba(0,0,0,.22); transition: transform .2s, box-shadow .2s; }",
+    "#cf-bubble:hover { transform: scale(1.08); box-shadow: 0 6px 20px rgba(0,0,0,.28); }",
+    "#cf-bubble svg { width: 26px; height: 26px; fill: #fff; transition: opacity .15s; }",
+    "#cf-bubble .cf-close-icon { display: none; }",
+    "#cf-bubble.cf-open .cf-chat-icon  { display: none; }",
+    "#cf-bubble.cf-open .cf-close-icon { display: block; }",
+
+    /* Unread badge */
+    "#cf-badge { position: fixed; z-index: 2147483641; width: 20px; height: 20px;",
+    "  border-radius: 50%; background: #ef4444; color: #fff;",
+    "  font-size: 11px; font-weight: 700; line-height: 20px; text-align: center;",
+    "  display: none; pointer-events: none; }",
+
+    /* Panel */
+    "#cf-panel { position: fixed; z-index: 2147483639;",
+    "  width: 375px; height: 580px; max-height: calc(100vh - 90px);",
+    "  background: #fff; border-radius: 16px;",
+    "  box-shadow: 0 8px 40px rgba(0,0,0,.18);",
+    "  display: flex; flex-direction: column; overflow: hidden;",
+    "  transform: scale(.9) translateY(16px); opacity: 0; pointer-events: none;",
+    "  transition: transform .25s cubic-bezier(.34,1.56,.64,1), opacity .2s; }",
+    "#cf-panel.cf-visible { transform: scale(1) translateY(0); opacity: 1; pointer-events: all; }",
+
+    /* Panel — responsive */
+    "@media (max-width: 480px) {",
+    "  #cf-panel { width: 100vw; height: 100%; max-height: 100%; border-radius: 0; bottom: 0 !important; right: 0 !important; left: 0 !important; }",
+    "  #cf-bubble { bottom: 16px !important; right: 16px !important; }",
+    "}",
+
+    /* Header */
+    "#cf-header { padding: 16px 20px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; }",
+    "#cf-header-avatar { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.25);",
+    "  display: flex; align-items: center; justify-content: center; flex-shrink: 0; }",
+    "#cf-header-avatar svg { width: 22px; height: 22px; fill: #fff; }",
+    "#cf-header-info { flex: 1; min-width: 0; }",
+    "#cf-header-name { color: #fff; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
+    "#cf-header-status { display: flex; align-items: center; gap: 5px; margin-top: 2px; }",
+    "#cf-status-dot { width: 7px; height: 7px; border-radius: 50%; background: #86efac; flex-shrink: 0; }",
+    "#cf-status-dot.cf-offline { background: rgba(255,255,255,.45); }",
+    "#cf-status-text { color: rgba(255,255,255,.85); font-size: 12px; }",
+    "#cf-header-close { width: 32px; height: 32px; border-radius: 50%; border: none; cursor: pointer;",
+    "  background: rgba(255,255,255,.15); display: flex; align-items: center; justify-content: center;",
+    "  flex-shrink: 0; transition: background .15s; }",
+    "#cf-header-close:hover { background: rgba(255,255,255,.28); }",
+    "#cf-header-close svg { width: 16px; height: 16px; fill: #fff; }",
+
+    /* Messages area */
+    "#cf-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px;",
+    "  scroll-behavior: smooth; }",
+    "#cf-messages::-webkit-scrollbar { width: 4px; }",
+    "#cf-messages::-webkit-scrollbar-track { background: transparent; }",
+    "#cf-messages::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 4px; }",
+
+    /* Welcome message */
+    "#cf-welcome { text-align: center; padding: 24px 16px 8px; }",
+    "#cf-welcome p { font-size: 14px; color: #64748b; line-height: 1.5; }",
+
+    /* Message bubbles */
+    ".cf-msg { display: flex; flex-direction: column; max-width: 82%; animation: cf-pop .2s ease; }",
+    "@keyframes cf-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }",
+    ".cf-msg.cf-visitor { align-self: flex-end; align-items: flex-end; }",
+    ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; }",
+    ".cf-msg-bubble { padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.5;",
+    "  word-break: break-word; white-space: pre-wrap; }",
+    ".cf-msg.cf-visitor .cf-msg-bubble { color: #fff; border-bottom-right-radius: 4px; }",
+    ".cf-msg.cf-agent   .cf-msg-bubble { background: #f1f5f9; color: #1e293b; border-bottom-left-radius: 4px; }",
+    ".cf-msg-time { font-size: 11px; color: #94a3b8; margin-top: 3px; padding: 0 4px; }",
+
+    /* Agent typing indicator */
+    "#cf-typing { display: none; align-self: flex-start; padding: 8px 14px;",
+    "  background: #f1f5f9; border-radius: 16px; border-bottom-left-radius: 4px; gap: 4px; }",
+    "#cf-typing.cf-show { display: flex; animation: cf-pop .2s ease; }",
+    "#cf-typing span { width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; ",
+    "  animation: cf-bounce .9s infinite ease-in-out; }",
+    "#cf-typing span:nth-child(1) { animation-delay: 0s; }",
+    "#cf-typing span:nth-child(2) { animation-delay: .15s; }",
+    "#cf-typing span:nth-child(3) { animation-delay: .3s; }",
+    "@keyframes cf-bounce { 0%,60%,100% { transform: translateY(0); } 30% { transform: translateY(-5px); } }",
+
+    /* System / closed message */
+    ".cf-msg-system { align-self: center; font-size: 12px; color: #94a3b8;",
+    "  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; padding: 4px 12px; }",
+
+    /* Input area */
+    "#cf-footer { padding: 12px 16px; border-top: 1px solid #f1f5f9; flex-shrink: 0; }",
+    "#cf-input-row { display: flex; align-items: flex-end; gap: 8px; }",
+    "#cf-input { flex: 1; resize: none; border: 1px solid #e2e8f0; border-radius: 12px;",
+    "  padding: 10px 14px; font-size: 14px; color: #1e293b; outline: none;",
+    "  max-height: 100px; line-height: 1.5; transition: border-color .15s; }",
+    "#cf-input:focus { border-color: currentColor; }",
+    "#cf-input::placeholder { color: #94a3b8; }",
+    "#cf-input:disabled { background: #f8fafc; cursor: not-allowed; }",
+    "#cf-send { width: 38px; height: 38px; border-radius: 10px; border: none; cursor: pointer;",
+    "  display: flex; align-items: center; justify-content: center; flex-shrink: 0;",
+    "  transition: opacity .15s, transform .1s; }",
+    "#cf-send:hover { opacity: .88; }",
+    "#cf-send:active { transform: scale(.93); }",
+    "#cf-send svg { width: 18px; height: 18px; fill: #fff; }",
+    "#cf-send:disabled { opacity: .4; cursor: not-allowed; }",
+    "#cf-branding { text-align: center; padding: 6px 0 2px; font-size: 11px; color: #cbd5e1; }",
+    "#cf-branding a { color: #94a3b8; text-decoration: none; }",
+    "#cf-branding a:hover { color: #64748b; }",
+
+    /* Loading spinner */
+    "#cf-loading { display: flex; align-items: center; justify-content: center; flex: 1; }",
+    "#cf-spinner { width: 28px; height: 28px; border: 3px solid #e2e8f0; border-radius: 50%;",
+    "  border-top-color: currentColor; animation: cf-spin .7s linear infinite; }",
+    "@keyframes cf-spin { to { transform: rotate(360deg); } }",
+
+    /* Error / offline notice */
+    "#cf-notice { margin: 12px 16px; padding: 10px 14px; background: #fef9c3;",
+    "  border: 1px solid #fde68a; border-radius: 8px; font-size: 13px; color: #92400e;",
+    "  display: none; text-align: center; }",
+    "#cf-notice.cf-show { display: block; }",
+  ].join("\n");
+
+  // ── DOM helpers ─────────────────────────────────────────────────────────────
+  function qs(sel, root) { return (root || document).querySelector(sel); }
+
+  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function(k) {
+        if (k === "html")       node.innerHTML = props[k];
+        else if (k === "class") node.className  = props[k];
+        else if (k === "style") node.style.cssText = props[k];
+        else                    node.setAttribute(k, props[k]);
+      });
+    }
+    if (children) children.forEach(function(c) { if (c) node.appendChild(c); });
+    return node;
+  }
+
+  function svgIcon(path, viewBox) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", viewBox || "0 0 24 24");
+    svg.setAttribute("xmlns", ns);
+    var p = document.createElementNS(ns, "path");
+    p.setAttribute("d", path);
+    svg.appendChild(p);
+    return svg;
+  }
+
+  // SVG paths
+  var ICON_CHAT  = "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z";
+  var ICON_CLOSE = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+  var ICON_SEND  = "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
+  var ICON_AGENT = "M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z";
+
+  // ── Inject CSS ──────────────────────────────────────────────────────────────
+  function injectStyles(color) {
+    var styleEl = document.createElement("style");
+    styleEl.id = "cf-styles";
+    styleEl.textContent = CSS
+      .replace(/currentColor/g, color || "#6366f1");
+    document.head.appendChild(styleEl);
+  }
+
+  // ── Build DOM ───────────────────────────────────────────────────────────────
+  function buildDOM(config) {
+    var color   = config.settings.color    || "#6366f1";
+    var pos     = config.settings.position || "right";
+    var isRight = pos !== "left";
+
+    injectStyles(color);
+
+    // ── Bubble ────────────────────────────────────────────────────────────────
+    var bubble = el("button", { id: "cf-bubble", "aria-label": "Open chat" });
+    bubble.style.cssText = [
+      "background:" + color,
+      "bottom:20px",
+      (isRight ? "right:20px" : "left:20px"),
+    ].join(";");
+
+    var chatIcon  = svgIcon(ICON_CHAT);  chatIcon.classList.add("cf-chat-icon");
+    var closeIcon = svgIcon(ICON_CLOSE); closeIcon.classList.add("cf-close-icon");
+    bubble.appendChild(chatIcon);
+    bubble.appendChild(closeIcon);
+
+    // ── Unread badge ───────────────────────────────────────────────────────────
+    var badge = el("div", { id: "cf-badge" });
+    badge.style.cssText = [
+      "bottom:52px",
+      (isRight ? "right:16px" : "left:16px"),
+    ].join(";");
+
+    // ── Panel ─────────────────────────────────────────────────────────────────
+    var panel = el("div", { id: "cf-panel" });
+    panel.style.cssText = [
+      "bottom:86px",
+      (isRight ? "right:16px" : "left:16px"),
+    ].join(";");
+
+    // Header
+    var avatarEl = el("div", { id: "cf-header-avatar" });
+    avatarEl.appendChild(svgIcon(ICON_AGENT));
+
+    var statusDot  = el("span", { id: "cf-status-dot",  class: config.isOnline ? "" : "cf-offline" });
+    var statusText = el("span", { id: "cf-status-text" });
+    statusText.textContent = config.isOnline ? "Online — ready to chat" : (config.settings.offlineMessage || "We'll reply soon");
+
+    var headerInfo = el("div", { id: "cf-header-info" }, [
+      el("div", { id: "cf-header-name", html: config.name || "Support" }),
+      el("div", { id: "cf-header-status" }, [statusDot, statusText]),
+    ]);
+
+    var closeBtn = el("button", { id: "cf-header-close", "aria-label": "Close chat" });
+    closeBtn.appendChild(svgIcon(ICON_CLOSE));
+
+    var header = el("div", { id: "cf-header", style: "background:" + color }, [
+      avatarEl, headerInfo, closeBtn,
+    ]);
+
+    // Messages
+    var typingEl = el("div", { id: "cf-typing" }, [
+      el("span"), el("span"), el("span"),
+    ]);
+
+    var messagesEl = el("div", { id: "cf-messages" });
+
+    // Welcome text (shown before first message)
+    var welcomeEl = el("div", { id: "cf-welcome" }, [
+      el("p", { html: config.settings.welcomeMessage || "Hi there 👋 How can we help?" }),
+    ]);
+    messagesEl.appendChild(welcomeEl);
+    messagesEl.appendChild(typingEl);
+
+    // Loading spinner (shown while fetching history)
+    var loadingEl = el("div", { id: "cf-loading" }, [
+      el("div", { id: "cf-spinner", style: "border-top-color:" + color }),
+    ]);
+
+    // Notice bar (connection issues)
+    var noticeEl = el("div", { id: "cf-notice" });
+
+    // Input
+    var inputEl = el("textarea", {
+      id: "cf-input",
+      placeholder: "Type a message…",
+      rows: "1",
+      "aria-label": "Message input",
+    });
+    inputEl.style.setProperty("--cf-color", color);
+
+    var sendBtn = el("button", { id: "cf-send", "aria-label": "Send message", style: "background:" + color });
+    sendBtn.appendChild(svgIcon(ICON_SEND));
+
+    var branding = el("div", { id: "cf-branding", html: 'Powered by <a href="https://chatflow.app" target="_blank" rel="noopener">ChatFlow</a>' });
+
+    var footer = el("div", { id: "cf-footer" }, [
+      noticeEl,
+      el("div", { id: "cf-input-row" }, [inputEl, sendBtn]),
+      config.settings.showBranding !== false ? branding : null,
+    ]);
+
+    panel.appendChild(header);
+    panel.appendChild(loadingEl);
+    panel.appendChild(messagesEl);
+    panel.appendChild(footer);
+
+    // Wrapper
+    var wrapper = el("div", { id: "cf-widget" });
+    wrapper.appendChild(badge);
+    wrapper.appendChild(bubble);
+    wrapper.appendChild(panel);
+
+    document.body.appendChild(wrapper);
+
+    return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
+             input: inputEl, send: sendBtn, notice: noticeEl, loading: loadingEl,
+             typing: typingEl, welcome: welcomeEl, statusDot: statusDot, statusText: statusText };
+  }
+
+  // ── Time formatter ──────────────────────────────────────────────────────────
+  function fmtTime(ts) {
+    var d = new Date(ts);
+    var h = d.getHours(), m = d.getMinutes();
+    var ampm = h >= 12 ? "pm" : "am";
+    h = h % 12 || 12;
+    return h + ":" + (m < 10 ? "0" + m : m) + " " + ampm;
+  }
+
+  // ── Render a message bubble ─────────────────────────────────────────────────
+  function renderMessage(dom, msg, scroll) {
+    // Remove welcome text once first message appears
+    if (dom.welcome && dom.welcome.parentNode) {
+      dom.welcome.parentNode.removeChild(dom.welcome);
+    }
+
+    // Move typing indicator to end
+    var typingEl = qs("#cf-typing", dom.messages);
+
+    var isVisitor = msg.senderType === "visitor";
+    var isSystem  = msg.senderType === "agent" && msg.senderId === "system";
+
+    if (isSystem) {
+      var sysEl = el("div", { class: "cf-msg-system", html: msg.content });
+      dom.messages.insertBefore(sysEl, typingEl);
+    } else {
+      var bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
+      var timeEl = el("div", { class: "cf-msg-time" });
+      timeEl.textContent = fmtTime(msg.createdAt || Date.now());
+
+      var msgEl = el("div", { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") }, [bubble, timeEl]);
+      dom.messages.insertBefore(msgEl, typingEl);
+    }
+
+    if (scroll !== false) {
+      dom.messages.scrollTop = dom.messages.scrollHeight;
+    }
+  }
+
+  function _escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ── Show / hide loading spinner ─────────────────────────────────────────────
+  function showLoading(dom, show) {
+    dom.loading.style.display = show ? "flex" : "none";
+    dom.messages.style.display = show ? "none" : "flex";
+  }
+
+  // ── Update unread badge ─────────────────────────────────────────────────────
+  function updateBadge(dom, count) {
+    state.unread = count;
+    dom.badge.textContent = count > 9 ? "9+" : String(count);
+    dom.badge.style.display = (count > 0 && !state.open) ? "block" : "none";
+  }
+
+  // ── Show notice bar ─────────────────────────────────────────────────────────
+  function showNotice(dom, text) {
+    dom.notice.textContent = text;
+    dom.notice.classList.add("cf-show");
+  }
+  function hideNotice(dom) {
+    dom.notice.classList.remove("cf-show");
+  }
+
+  // ── Open / close panel ──────────────────────────────────────────────────────
+  function openPanel(dom) {
+    state.open = true;
+    dom.panel.classList.add("cf-visible");
+    dom.bubble.classList.add("cf-open");
+    updateBadge(dom, 0);
+    setTimeout(function() { dom.input.focus(); }, 250);
+    // Mark as read
+    if (state.conversationId && state.socket && state.connected) {
+      state.socket.emit("visitor:read", { conversationId: state.conversationId });
+    }
+    dom.messages.scrollTop = dom.messages.scrollHeight;
+  }
+
+  function closePanel(dom) {
+    state.open = false;
+    dom.panel.classList.remove("cf-visible");
+    dom.bubble.classList.remove("cf-open");
+  }
+
+  // ── Fetch conversation history via REST ─────────────────────────────────────
+  function fetchHistory(dom, conversationId) {
+    showLoading(dom, true);
+    var since = state.lastMsgTs || "";
+    var url = API_BASE + "/api/v1/widget/conversations/" + conversationId + "/messages?limit=50" + (since ? "&since=" + encodeURIComponent(since) : "");
+    fetch(url, {
+      headers: { "Authorization": "Bearer " + state.visitorToken },
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        showLoading(dom, false);
+        if (data.status === "success" && data.data.messages) {
+          var msgs = data.data.messages;
+          msgs.forEach(function(m) { renderMessage(dom, m, false); });
+          if (msgs.length) {
+            var last = msgs[msgs.length - 1];
+            lsSet(LS_LAST_MSG_TS, last.createdAt);
+            state.lastMsgTs = last.createdAt;
+          }
+          dom.messages.scrollTop = dom.messages.scrollHeight;
+        }
+      })
+      .catch(function() {
+        showLoading(dom, false);
+        showNotice(dom, "Couldn't load messages. Check your connection.");
+      });
+  }
+
+  // ── Send message ─────────────────────────────────────────────────────────────
+  function sendMessage(dom, content) {
+    if (!content.trim()) return;
+    if (!state.connected) {
+      showNotice(dom, "Not connected. Trying to reconnect…");
+      return;
+    }
+
+    // Optimistic render
+    renderMessage(dom, {
+      content:    content,
+      senderType: "visitor",
+      createdAt:  new Date().toISOString(),
+    });
+
+    state.socket.emit("visitor:message", {
+      content:        content,
+      widgetId:       WIDGET_ID,
+      conversationId: state.conversationId || undefined,
+    });
+
+    dom.input.value = "";
+    dom.input.style.height = "auto";
+  }
+
+  // ── Auto-resize textarea ─────────────────────────────────────────────────────
+  function autoResize(input) {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 100) + "px";
+  }
+
+  // ── Connect Socket.IO ────────────────────────────────────────────────────────
+  function connectSocket(dom) {
+    if (!window.io) {
+      showNotice(dom, "Chat unavailable — socket library failed to load.");
+      return;
+    }
+
+    var socket = window.io(API_BASE, {
+      auth:          { token: state.visitorToken },
+      transports:    ["websocket", "polling"],
+      reconnection:  true,
+      reconnectionAttempts: 10,
+      reconnectionDelay:    2000,
+    });
+
+    state.socket = socket;
+
+    // ── Connected ─────────────────────────────────────────────────────────────
+    socket.on("connect", function() {
+      state.connected = true;
+      hideNotice(dom);
+
+      // Rejoin conversation room if we have one
+      if (state.conversationId) {
+        socket.emit("visitor:join", { conversationId: state.conversationId });
+      }
+    });
+
+    // ── Disconnected ──────────────────────────────────────────────────────────
+    socket.on("disconnect", function() {
+      state.connected = false;
+      showNotice(dom, "Connection lost. Reconnecting…");
+    });
+
+    socket.on("connect_error", function() {
+      state.connected = false;
+      showNotice(dom, "Connection failed. Retrying…");
+    });
+
+    socket.on("reconnect", function() {
+      hideNotice(dom);
+      // Catch up on any messages we missed while disconnected
+      if (state.conversationId && state.lastMsgTs) {
+        var url = API_BASE + "/api/v1/widget/conversations/" + state.conversationId + "/messages?since=" + encodeURIComponent(state.lastMsgTs);
+        fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (data.status === "success") {
+              data.data.messages.forEach(function(m) { renderMessage(dom, m); });
+              if (data.data.messages.length) {
+                var last = data.data.messages[data.data.messages.length - 1];
+                lsSet(LS_LAST_MSG_TS, last.createdAt);
+                state.lastMsgTs = last.createdAt;
+              }
+            }
+          });
+      }
+    });
+
+    // ── New message ──────────────────────────────────────────────────────────
+    socket.on("message:new", function(data) {
+      var msg = data.message;
+      if (!msg) return;
+
+      // Save the conversation id from the first message if we didn't have one
+      if (!state.conversationId && data.conversationId) {
+        state.conversationId = data.conversationId.toString();
+        lsSet(LS_CONV_ID, state.conversationId);
+        // Join the room now that we have an id
+        socket.emit("visitor:join", { conversationId: state.conversationId });
+      }
+
+      // Don't re-render our own optimistic visitor messages
+      if (msg.senderType === "visitor") return;
+
+      renderMessage(dom, msg);
+      lsSet(LS_LAST_MSG_TS, msg.createdAt);
+      state.lastMsgTs = msg.createdAt;
+
+      if (!state.open) {
+        updateBadge(dom, state.unread + 1);
+      } else {
+        // Already open — mark as read
+        socket.emit("visitor:read", { conversationId: state.conversationId });
+      }
+    });
+
+    // ── Agent typing ─────────────────────────────────────────────────────────
+    socket.on("agent:typing", function(data) {
+      if (!data.isTyping) {
+        dom.typing.classList.remove("cf-show");
+        state.agentTyping = false;
+        return;
+      }
+      state.agentTyping = true;
+      dom.typing.classList.add("cf-show");
+      dom.messages.scrollTop = dom.messages.scrollHeight;
+
+      // Auto-hide after 4s if no further typing event
+      clearTimeout(state.agentTypingTimer);
+      state.agentTypingTimer = setTimeout(function() {
+        dom.typing.classList.remove("cf-show");
+        state.agentTyping = false;
+      }, 4000);
+    });
+
+    // ── Conversation closed ───────────────────────────────────────────────────
+    socket.on("conversation:closed", function() {
+      renderMessage(dom, {
+        content:    "This conversation has been closed.",
+        senderType: "agent",
+        senderId:   "system",
+        createdAt:  new Date().toISOString(),
+      });
+      dom.input.disabled = true;
+      dom.send.disabled  = true;
+      dom.input.placeholder = "Conversation closed";
+      // Clear stored conversation so a new one can start
+      lsDel(LS_CONV_ID);
+      lsDel(LS_LAST_MSG_TS);
+      state.conversationId = null;
+    });
+
+    // ── Message read receipt ─────────────────────────────────────────────────
+    socket.on("message:read", function() {
+      // Could add read tick UI here in a future iteration
+    });
+  }
+
+  // ── Wire events ─────────────────────────────────────────────────────────────
+  function wireEvents(dom) {
+    // Toggle panel
+    dom.bubble.addEventListener("click", function() {
+      state.open ? closePanel(dom) : openPanel(dom);
+    });
+
+    // Close button in header
+    qs("#cf-header-close").addEventListener("click", function() {
+      closePanel(dom);
+    });
+
+    // Send on button click
+    dom.send.addEventListener("click", function() {
+      sendMessage(dom, dom.input.value);
+    });
+
+    // Send on Enter (not Shift+Enter)
+    dom.input.addEventListener("keydown", function(e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(dom, dom.input.value);
+      }
+    });
+
+    // Visitor typing indicator
+    dom.input.addEventListener("input", function() {
+      autoResize(dom.input);
+      if (!state.conversationId || !state.socket || !state.connected) return;
+      state.socket.emit("visitor:typing", {
+        conversationId: state.conversationId,
+        isTyping: true,
+      });
+      clearTimeout(state.typingTimer);
+      state.typingTimer = setTimeout(function() {
+        if (state.socket && state.conversationId) {
+          state.socket.emit("visitor:typing", {
+            conversationId: state.conversationId,
+            isTyping: false,
+          });
+        }
+      }, 2000);
+    });
+
+    // Mark as read when panel gains focus
+    dom.panel.addEventListener("click", function() {
+      if (state.conversationId && state.socket && state.connected && state.unread > 0) {
+        state.socket.emit("visitor:read", { conversationId: state.conversationId });
+        updateBadge(dom, 0);
+      }
+    });
+  }
+
+  // ── Load Socket.IO from CDN ──────────────────────────────────────────────────
+  function loadSocketIO(callback) {
+    if (window.io) return callback();
+    var script = document.createElement("script");
+    script.src = SOCKET_IO_CDN;
+    script.async = true;
+    script.onload = callback;
+    script.onerror = function() {
+      console.warn("[ChatFlow] Failed to load Socket.IO from CDN");
+      callback(); // continue — socket will be unavailable but UI still renders
+    };
+    document.head.appendChild(script);
+  }
+
+  // ── Register visitor with the API ────────────────────────────────────────────
+  function registerVisitor(config, callback) {
+    var body = {
+      widgetId:  WIDGET_ID,
+      visitorId: state.visitorId || undefined,
+      currentPage: window.location.href,
+      browser: navigator.userAgent,
+    };
+
+    fetch(API_BASE + "/api/v1/widget/visitor", {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify(body),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.status !== "success") throw new Error(data.message);
+        var d = data.data;
+        // Persist identity
+        lsSet(LS_VISITOR_ID,    d.visitor.visitorId);
+        lsSet(LS_VISITOR_TOKEN, d.visitorToken);
+        state.visitorId    = d.visitor.visitorId;
+        state.visitorToken = d.visitorToken;
+
+        // Restore conversation if one exists
+        if (d.existingConversation && !state.conversationId) {
+          state.conversationId = d.existingConversation.conversationId.toString();
+          lsSet(LS_CONV_ID, state.conversationId);
+          if (d.existingConversation.unreadByVisitor > 0) {
+            state.unread = d.existingConversation.unreadByVisitor;
+          }
+        }
+        callback(null, d);
+      })
+      .catch(function(err) {
+        callback(err);
+      });
+  }
+
+  // ── Bootstrap ───────────────────────────────────────────────────────────────
+  function boot() {
+    // 1. Fetch widget config
+    fetch(API_BASE + "/api/v1/widget/init/" + WIDGET_ID)
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.status !== "success") throw new Error(data.message || "Widget not found");
+        state.config = data.data;
+        state.ready  = true;
+
+        // 2. Build DOM
+        var dom = buildDOM(state.config);
+
+        // Set initial unread badge (from localStorage)
+        if (state.unread > 0) updateBadge(dom, state.unread);
+
+        // 3. Register visitor (or resume session)
+        registerVisitor(state.config, function(err) {
+          if (err) {
+            console.warn("[ChatFlow] Visitor registration failed:", err.message);
+            return;
+          }
+
+          // 4. Load Socket.IO then connect
+          loadSocketIO(function() {
+            connectSocket(dom);
+
+            // 5. If returning visitor with existing conversation, load history
+            if (state.conversationId) {
+              fetchHistory(dom, state.conversationId);
+            } else {
+              showLoading(dom, false);
+            }
+          });
+        });
+
+        // 6. Wire UI events (independent of async flow)
+        wireEvents(dom);
+      })
+      .catch(function(err) {
+        console.warn("[ChatFlow] Failed to initialise widget:", err.message);
+      });
+  }
+
+  // ── Run when DOM is ready ────────────────────────────────────────────────────
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+
+})(window, document);

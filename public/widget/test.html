@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatFlow Widget — Test Page</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f8fafc;
+      color: #1e293b;
+    }
+    header {
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 0 40px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 60px;
+    }
+    header .logo {
+      font-weight: 700;
+      font-size: 18px;
+      color: #6366f1;
+      letter-spacing: -.3px;
+    }
+    header nav a {
+      color: #64748b;
+      text-decoration: none;
+      font-size: 14px;
+      margin-left: 28px;
+    }
+    header nav a:hover { color: #6366f1; }
+
+    .hero {
+      max-width: 800px;
+      margin: 80px auto 40px;
+      padding: 0 24px;
+      text-align: center;
+    }
+    .hero h1 { font-size: 42px; font-weight: 800; letter-spacing: -1px; margin-bottom: 16px; }
+    .hero h1 span { color: #6366f1; }
+    .hero p { font-size: 18px; color: #64748b; line-height: 1.6; max-width: 560px; margin: 0 auto 36px; }
+    .btn-primary {
+      display: inline-block;
+      padding: 14px 32px;
+      background: #6366f1;
+      color: #fff;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: opacity .15s;
+    }
+    .btn-primary:hover { opacity: .9; }
+    .btn-outline {
+      display: inline-block;
+      padding: 14px 32px;
+      border: 2px solid #e2e8f0;
+      color: #475569;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      margin-left: 12px;
+    }
+
+    .features {
+      max-width: 900px;
+      margin: 60px auto;
+      padding: 0 24px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+    }
+    .feature-card {
+      background: #fff;
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+      padding: 28px;
+    }
+    .feature-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: #eef2ff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+      font-size: 20px;
+    }
+    .feature-card h3 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+    .feature-card p  { font-size: 14px; color: #64748b; line-height: 1.5; }
+
+    .snippet-section {
+      max-width: 800px;
+      margin: 0 auto 80px;
+      padding: 0 24px;
+    }
+    .snippet-section h2 { font-size: 22px; font-weight: 700; margin-bottom: 16px; }
+    .snippet-box {
+      background: #0f172a;
+      border-radius: 12px;
+      padding: 24px 28px;
+      overflow: auto;
+    }
+    .snippet-box pre {
+      margin: 0;
+      color: #e2e8f0;
+      font-family: 'Fira Code', 'SF Mono', monospace;
+      font-size: 13px;
+      line-height: 1.7;
+    }
+    .snippet-box .kw  { color: #818cf8; }
+    .snippet-box .str { color: #6ee7b7; }
+    .snippet-box .cmt { color: #64748b; }
+
+    footer {
+      text-align: center;
+      padding: 32px;
+      color: #94a3b8;
+      font-size: 13px;
+      border-top: 1px solid #e2e8f0;
+    }
+  </style>
+</head>
+<script>
+  window.ChatFlowConfig = { widgetId: "cf_your_widget_id" };
+</script>
+<script src="http://localhost:3500/widget/chatflow.js" nonce="widget-script"></script>
+<body>
+
+<header>
+  <div class="logo">ChatFlow</div>
+  <nav>
+    <a href="#">Features</a>
+    <a href="#">Pricing</a>
+    <a href="#">Docs</a>
+    <a href="#">Sign In</a>
+  </nav>
+</header>
+
+<div class="hero">
+  <h1>Live chat for your <span>website</span></h1>
+  <p>Connect with visitors in real time. The chat widget is loading in the corner — try it out!</p>
+  <a href="#snippet" class="btn-primary">Get the snippet</a>
+  <a href="#" class="btn-outline">View docs</a>
+</div>
+
+<div class="features">
+  <div class="feature-card">
+    <div class="feature-icon">⚡</div>
+    <h3>Real-time messaging</h3>
+    <p>Instant two-way communication via Socket.IO with typing indicators and read receipts.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">🎨</div>
+    <h3>Fully customisable</h3>
+    <p>Match your brand. Change the colour, position, welcome message, and more from your dashboard.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">📱</div>
+    <h3>Mobile friendly</h3>
+    <p>The widget adapts to any screen size. Full-screen mode on mobile for a native feel.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">🔁</div>
+    <h3>Visitor continuity</h3>
+    <p>Returning visitors resume their conversation automatically via localStorage persistence.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">🔔</div>
+    <h3>Agent notifications</h3>
+    <p>Offline agents receive email alerts when a visitor starts a new chat.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">📎</div>
+    <h3>File sharing (Pro)</h3>
+    <p>Share images and documents directly in the chat window with Cloudinary-powered uploads.</p>
+  </div>
+</div>
+
+<div class="snippet-section" id="snippet">
+  <h2>Add to your website</h2>
+  <div class="snippet-box">
+    <pre><span class="cmt">&lt;!-- Add before &lt;/body&gt; --&gt;</span>
+<span class="kw">&lt;script&gt;</span>
+  window.ChatFlowConfig = { widgetId: <span class="str">"cf_your_widget_id"</span> };
+<span class="kw">&lt;/script&gt;</span>
+<span class="kw">&lt;script</span> src=<span class="str">"http://localhost:3500/widget/chatflow.js"</span> <span class="kw">async&gt;&lt;/script&gt;</span></pre>
+  </div>
+</div>
+
+<footer>
+  &copy; 2026 ChatFlow. Built with Node.js, Socket.IO &amp; MongoDB.
+</footer>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     ChatFlow Widget Embed — Phase 9
+     Replace cf_your_widget_id with a real widgetId from the API
+     ═══════════════════════════════════════════════════════════════ -->
+<script>
+  // Fetch a real widgetId dynamically for this test page
+  // In production you'd hardcode the widgetId from your dashboard
+  (function() {
+    var API = "http://localhost:3500";
+
+    // Try to get the first active property's widgetId
+    fetch(API + "/health")
+      .then(function(r) { return r.json(); })
+      .then(function() {
+        // API is up — try to get a widgetId from local dev login
+        return fetch(API + "/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "kevin@techknowslogic.com", password: "password123" }),
+        });
+      })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (!data.data) throw new Error("no token");
+        var token = data.data.accessToken;
+        return fetch(API + "/api/v1/properties", {
+          headers: { "Authorization": "Bearer " + token },
+        });
+      })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (!data.data || !data.data.properties || !data.data.properties.length) {
+          throw new Error("no properties");
+        }
+        var widgetId = data.data.properties[0].widgetId;
+        console.log("[Test Page] Using widgetId:", widgetId);
+        window.ChatFlowConfig = { widgetId: widgetId };
+        var s = document.createElement("script");
+        s.src = API + "/widget/chatflow.js";
+        document.body.appendChild(s);
+      })
+      .catch(function(err) {
+        console.warn("[Test Page] Auto-config failed (" + err.message + "). Set window.ChatFlowConfig.widgetId manually.");
+        // Fallback: still load the widget — it will show a warning in console if widgetId is missing
+        // window.ChatFlowConfig = { widgetId: "cf_your_id_here" };
+      });
+  })();
+</script>
+
+</body>
+</html>
