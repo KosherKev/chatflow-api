@@ -35,6 +35,8 @@ app.get("/health", (req, res) => {
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
 app.use("/api/v1/auth", require("./src/routes/auth.routes"));
+app.use("/api/v1/tenant", require("./src/routes/tenant.routes"));
+app.use("/api/v1/properties", require("./src/routes/property.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {

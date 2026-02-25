@@ -1,0 +1,93 @@
+const mongoose = require("mongoose");
+const { generateWidgetId } = require("../utils/generators");
+
+const propertySchema = new mongoose.Schema(
+  {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Tenant",
+      required: true,
+    },
+    name: {
+      type: String,
+      required: [true, "Property name is required"],
+      trim: true,
+    },
+    domain: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: null,
+      // e.g. "mywebsite.com" — used for origin validation on pro plan
+    },
+    widgetId: {
+      type: String,
+      unique: true,
+      default: generateWidgetId,
+    },
+    settings: {
+      welcomeMessage: {
+        type: String,
+        default: "Hi there 👋 How can we help you?",
+        maxlength: 200,
+      },
+      color: {
+        type: String,
+        default: "#6366f1", // indigo
+        match: [/^#[0-9A-Fa-f]{6}$/, "Color must be a valid hex code"],
+      },
+      position: {
+        type: String,
+        enum: ["bottom-right", "bottom-left"],
+        default: "bottom-right",
+      },
+      // Pro only: restrict widget to specific domain
+      domainRestrictionEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      // Pro only: operating hours
+      operatingHours: {
+        enabled: { type: Boolean, default: false },
+        timezone: { type: String, default: "UTC" },
+        schedule: {
+          // Each day: { open: "09:00", close: "17:00", enabled: true }
+          monday:    { open: String, close: String, enabled: { type: Boolean, default: true } },
+          tuesday:   { open: String, close: String, enabled: { type: Boolean, default: true } },
+          wednesday: { open: String, close: String, enabled: { type: Boolean, default: true } },
+          thursday:  { open: String, close: String, enabled: { type: Boolean, default: true } },
+          friday:    { open: String, close: String, enabled: { type: Boolean, default: true } },
+          saturday:  { open: String, close: String, enabled: { type: Boolean, default: false } },
+          sunday:    { open: String, close: String, enabled: { type: Boolean, default: false } },
+        },
+      },
+      offlineMessage: {
+        type: String,
+        default: "We're currently offline. Leave us a message and we'll get back to you.",
+        maxlength: 300,
+      },
+      // Pro only: auto-response when no agent is available
+      autoResponse: {
+        enabled: { type: Boolean, default: false },
+        message: {
+          type: String,
+          default: "Thanks for reaching out! An agent will be with you shortly.",
+        },
+      },
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Index for fast lookups by widgetId (used on every widget init)
+// Note: widgetId already has unique:true which creates an index — only add tenantId
+propertySchema.index({ tenantId: 1 });
+
+const Property = mongoose.model("Property", propertySchema);
+module.exports = Property;

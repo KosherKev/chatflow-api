@@ -1,4 +1,4 @@
-const { v4: uuidv4 } = require("uuid");
+const { randomUUID } = require("crypto");
 
 /**
  * Generates a unique 16-character widget ID
@@ -14,10 +14,10 @@ const generateWidgetId = () => {
 };
 
 /**
- * Generates a unique visitor ID (UUID v4)
+ * Generates a unique visitor ID (UUID v4 via Node crypto)
  */
 const generateVisitorId = () => {
-  return `v_${uuidv4()}`;
+  return `v_${randomUUID()}`;
 };
 
 module.exports = { generateWidgetId, generateVisitorId };

@@ -1,0 +1,57 @@
+const express = require("express");
+const router = express.Router();
+const { body } = require("express-validator");
+const propertyController = require("../controllers/property.controller");
+const { protect, restrictTo } = require("../middleware/auth.middleware");
+const { checkPropertyLimit } = require("../middleware/plan.middleware");
+
+// All property routes require authentication
+router.use(protect);
+
+// GET /api/v1/properties
+router.get("/", propertyController.listProperties);
+
+// POST /api/v1/properties
+router.post(
+  "/",
+  restrictTo("owner", "admin"),
+  checkPropertyLimit,
+  [
+    body("name").trim().notEmpty().withMessage("Property name is required"),
+    body("domain").optional().trim(),
+  ],
+  propertyController.createProperty
+);
+
+// GET /api/v1/properties/:propertyId
+router.get("/:propertyId", propertyController.getProperty);
+
+// PUT /api/v1/properties/:propertyId
+router.put(
+  "/:propertyId",
+  restrictTo("owner", "admin"),
+  [
+    body("name").optional().trim().notEmpty().withMessage("Name cannot be empty"),
+    body("settings.color")
+      .optional()
+      .matches(/^#[0-9A-Fa-f]{6}$/)
+      .withMessage("Color must be a valid hex code"),
+    body("settings.position")
+      .optional()
+      .isIn(["bottom-right", "bottom-left"])
+      .withMessage("Position must be bottom-right or bottom-left"),
+    body("settings.welcomeMessage")
+      .optional()
+      .isLength({ max: 200 })
+      .withMessage("Welcome message cannot exceed 200 characters"),
+  ],
+  propertyController.updateProperty
+);
+
+// DELETE /api/v1/properties/:propertyId
+router.delete("/:propertyId", restrictTo("owner"), propertyController.deleteProperty);
+
+// GET /api/v1/properties/:propertyId/snippet
+router.get("/:propertyId/snippet", propertyController.getSnippet);
+
+module.exports = router;

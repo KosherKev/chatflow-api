@@ -255,3 +255,291 @@ Same structure as access token but with longer expiry (`7d`).
 ---
 
 *Last updated: Phase 1 — Auth*
+
+---
+
+## Tenant Routes `/api/v1/tenant`
+
+> All routes require `Authorization: Bearer <access_token>`
+
+---
+
+### `GET /api/v1/tenant`
+Get the authenticated tenant's profile.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "tenant": {
+      "_id": "699f339a2105a2f3aa77cd51",
+      "name": "Kevin Afenyo",
+      "email": "kevin@techknowslogic.com",
+      "plan": "free",
+      "planExpiresAt": null,
+      "isActive": true,
+      "createdAt": "2026-02-25T17:38:34.015Z",
+      "updatedAt": "2026-02-25T17:38:34.015Z"
+    }
+  }
+}
+```
+
+---
+
+### `PUT /api/v1/tenant`
+Update tenant profile. Only `name` is updatable.
+
+**Request Body**
+```json
+{
+  "name": "Kevin Afenyo | Techknowslogic"
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Profile updated successfully",
+  "data": { "tenant": { ...updatedTenant } }
+}
+```
+
+---
+
+### `PUT /api/v1/tenant/change-password`
+Change tenant password. Increments `tokenVersion` — invalidates all existing sessions.
+
+**Request Body**
+```json
+{
+  "currentPassword": "oldpassword123",
+  "newPassword": "newpassword123"
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Password changed successfully. Please login again.",
+  "data": {}
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `400` | `Current password is incorrect` |
+| `400` | `Validation failed` + errors |
+
+---
+
+### `DELETE /api/v1/tenant`
+Soft-deactivate tenant account. Requires password confirmation.
+
+**Request Body**
+```json
+{
+  "password": "password123"
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Account deactivated successfully",
+  "data": {}
+}
+```
+
+---
+
+## Property Routes `/api/v1/properties`
+
+> All routes require `Authorization: Bearer <access_token>`
+> Create/Update/Delete restricted to `owner` and `admin` roles.
+
+---
+
+### `GET /api/v1/properties`
+List all active properties for the authenticated tenant.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": {
+    "properties": [ ...propertyObjects ],
+    "count": 1
+  }
+}
+```
+
+---
+
+### `POST /api/v1/properties`
+Create a new property. Enforces plan limits (free = 1 property max).
+
+**Request Body**
+```json
+{
+  "name": "Techknowslogic Main Site",
+  "domain": "techknowslogic.com"
+}
+```
+
+**Validation**
+- `name` — required
+- `domain` — optional
+
+**Response `201`**
+```json
+{
+  "status": "success",
+  "message": "Property created successfully",
+  "data": {
+    "property": {
+      "_id": "699f35aa4c39fe28e78ffb33",
+      "tenantId": "699f339a2105a2f3aa77cd51",
+      "name": "Techknowslogic Main Site",
+      "domain": "techknowslogic.com",
+      "widgetId": "cf_rR30Hgz0FZXdj",
+      "isActive": true,
+      "settings": {
+        "welcomeMessage": "Hi there 👋 How can we help you?",
+        "color": "#6366f1",
+        "position": "bottom-right",
+        "domainRestrictionEnabled": false,
+        "offlineMessage": "We're currently offline. Leave us a message and we'll get back to you.",
+        "operatingHours": {
+          "enabled": false,
+          "timezone": "UTC",
+          "schedule": {
+            "monday": { "enabled": true },
+            "tuesday": { "enabled": true },
+            "wednesday": { "enabled": true },
+            "thursday": { "enabled": true },
+            "friday": { "enabled": true },
+            "saturday": { "enabled": false },
+            "sunday": { "enabled": false }
+          }
+        },
+        "autoResponse": {
+          "enabled": false,
+          "message": "Thanks for reaching out! An agent will be with you shortly."
+        }
+      },
+      "createdAt": "2026-02-25T17:47:22.843Z",
+      "updatedAt": "2026-02-25T17:47:22.843Z"
+    }
+  }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `400` | `Validation failed` |
+| `403` | `Free plan allows only 1 property. Upgrade to Pro for unlimited properties.` |
+
+---
+
+### `GET /api/v1/properties/:propertyId`
+Get a single property by ID.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Success",
+  "data": { "property": { ...propertyObject } }
+}
+```
+
+**Error Responses**
+| Code | Message |
+|------|---------|
+| `404` | `Property not found` |
+
+---
+
+### `PUT /api/v1/properties/:propertyId`
+Update property name, domain, or settings.
+
+**Pro-only settings** (silently ignored on free plan): `domainRestrictionEnabled`, `operatingHours`, `autoResponse`
+
+**Request Body**
+```json
+{
+  "name": "Updated Site Name",
+  "settings": {
+    "welcomeMessage": "Hello! How can we help you today?",
+    "color": "#10b981",
+    "position": "bottom-left",
+    "offlineMessage": "We'll be back soon!",
+    "autoResponse": {
+      "enabled": true,
+      "message": "We got your message!"
+    },
+    "operatingHours": {
+      "enabled": true,
+      "timezone": "Africa/Accra",
+      "schedule": {
+        "monday": { "open": "09:00", "close": "17:00", "enabled": true },
+        "saturday": { "enabled": false }
+      }
+    }
+  }
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Property updated successfully",
+  "data": { "property": { ...updatedProperty } }
+}
+```
+
+---
+
+### `DELETE /api/v1/properties/:propertyId`
+Soft-delete a property (sets `isActive: false`). Owner only.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Property deleted successfully",
+  "data": {}
+}
+```
+
+---
+
+### `GET /api/v1/properties/:propertyId/snippet`
+Returns the embeddable HTML and JS snippet for this property's widget.
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Snippet generated",
+  "data": {
+    "widgetId": "cf_rR30Hgz0FZXdj",
+    "snippetHTML": "<!-- ChatFlow Live Chat Widget -->\n<script>\n  window.ChatFlowConfig = {\n    widgetId: \"cf_rR30Hgz0FZXdj\"\n  };\n</script>\n<script src=\"https://your-api.com/widget/chatflow.js\" async></script>",
+    "snippetJS": "window.ChatFlowConfig = { widgetId: \"cf_rR30Hgz0FZXdj\" };\nconst s = document.createElement('script');\ns.src = 'https://your-api.com/widget/chatflow.js';\ns.async = true;\ndocument.head.appendChild(s);"
+  }
+}
+```
+
+---
+
+*Last updated: Phase 2 — Tenant & Property Management*
