@@ -6,6 +6,7 @@ const Property = require("../../models/Property");
 const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
+const fcmService = require("../../services/fcm.service");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -115,6 +116,30 @@ const visitorHandler = (io, socket) => {
           socket.join(conversationRoom(convo._id.toString()));
           socket.currentConversationId = convo._id.toString();
         }
+
+        // ── Push notification for assigned agent if they are offline ───────────
+        // Only fires when there is an assigned agent who is currently offline.
+        // New conversations (no assignedAgentId) are handled via the onlineAgent
+        // block below — all offline agents get notified there instead.
+        if (convo.assignedAgentId) {
+          const assignedAgent = await Agent.findOne({
+            _id: convo.assignedAgentId,
+            isOnline: false,
+            status: "active",
+          }).select("fcmTokens").lean();
+
+          if (assignedAgent?.fcmTokens?.length > 0) {
+            const visitorName = visitor.metadata?.name || "Visitor";
+            const latestToken = assignedAgent.fcmTokens[assignedAgent.fcmTokens.length - 1].token;
+            fcmService.sendNewMessagePush(
+              latestToken,
+              null,              // agentName not needed for the notification copy
+              visitorName,
+              content.trim(),
+              convo._id.toString()
+            );
+          }
+        }
       }
 
       // Save the message
@@ -168,15 +193,17 @@ const visitorHandler = (io, socket) => {
       });
 
       if (!onlineAgent) {
-        // Email all active agents about the new conversation (fire-and-forget)
+        // Fetch all offline active agents with their FCM tokens + email
         const offlineAgents = await Agent.find({
           tenantId: property.tenantId,
           status: "active",
           isOnline: false,
-        }).select("email");
+        }).select("email fcmTokens").lean();
 
         if (offlineAgents.length > 0) {
           const agentEmails = offlineAgents.map((a) => a.email);
+
+          // ── Email notification (existing) ────────────────────────────────────
           emailService.sendNewConversationNotification(
             agentEmails,
             property.name,
@@ -184,6 +211,23 @@ const visitorHandler = (io, socket) => {
             visitor.metadata,
             convo._id.toString()
           );
+
+          // ── Push notification (new) ──────────────────────────────────────────
+          // Flatten all FCM tokens from all offline agents into one multicast call
+          const fcmAgents = offlineAgents
+            .filter((a) => a.fcmTokens?.length > 0)
+            .map((a) => ({
+              fcmToken: a.fcmTokens[a.fcmTokens.length - 1].token, // most recent device
+            }));
+
+          if (fcmAgents.length > 0) {
+            fcmService.sendNewConversationPush(
+              fcmAgents,
+              property.name,
+              convo.subject || content.substring(0, 80),
+              convo._id.toString()
+            );
+          }
         }
       }
 
@@ -252,6 +296,31 @@ const visitorHandler = (io, socket) => {
       });
     } catch (err) {
       console.error("visitor:read error", err.message);
+    }
+  });
+
+  // ── disconnect → visitor:offline ─────────────────────────────────────────────
+  // When the visitor closes the widget or navigates away the socket disconnects.
+  // We emit visitor:offline to the conversation room so the agent's UI can show
+  // that the visitor is no longer present.
+  socket.on("disconnect", async () => {
+    try {
+      if (!socket.currentConversationId) return;
+
+      // Update lastSeen on the visitor record
+      await Visitor.findOneAndUpdate(
+        { visitorId: socket.visitorId },
+        { lastSeen: new Date() }
+      );
+
+      // Notify agents in the active conversation
+      socket.to(conversationRoom(socket.currentConversationId)).emit("visitor:offline", {
+        conversationId: socket.currentConversationId,
+        visitorId: socket.visitorId,
+        lastSeen: new Date(),
+      });
+    } catch (err) {
+      console.error("visitor disconnect error:", err.message);
     }
   });
 };

@@ -3,6 +3,7 @@ const Message = require("../../models/Message");
 const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
+const fcmService = require("../../services/fcm.service");
 
 /**
  * Handles all socket events from the dashboard / mobile app (agent side).
@@ -219,12 +220,14 @@ const agentHandler = (io, socket) => {
           assignedBy: socket.agentId,
         });
 
-        // Send assignment email to the target agent (fire-and-forget)
+        // Send assignment email + push to the target agent (fire-and-forget)
         const [targetAgent, assigner] = await Promise.all([
-          Agent.findById(assignToAgentId).select("email name"),
+          Agent.findById(assignToAgentId).select("email name fcmTokens"),
           Agent.findById(socket.agentId).select("name"),
         ]);
+
         if (targetAgent) {
+          // Email
           emailService.sendConversationAssigned(
             targetAgent.email,
             targetAgent.name,
@@ -232,6 +235,17 @@ const agentHandler = (io, socket) => {
             convo.subject || "New conversation",
             conversationId
           );
+
+          // Push — only if agent has a registered device and is offline
+          if (targetAgent.fcmTokens?.length > 0 && !targetAgent.isOnline) {
+            const latestToken = targetAgent.fcmTokens[targetAgent.fcmTokens.length - 1].token;
+            fcmService.sendAssignedPush(
+              latestToken,
+              assigner?.name || "A team member",
+              convo.subject || "New conversation",
+              conversationId
+            );
+          }
         }
       }
     } catch (err) {

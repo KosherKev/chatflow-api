@@ -27,6 +27,26 @@ router.use(protect);
 // GET /api/v1/agents/me — get own agent profile
 router.get("/me", agentController.getMe);
 
+// PATCH /api/v1/agents/me/fcm-token — register a device FCM token
+router.patch(
+  "/me/fcm-token",
+  [
+    body("token").notEmpty().withMessage("FCM token is required"),
+    body("platform")
+      .optional()
+      .isIn(["android", "ios", "web"])
+      .withMessage("Platform must be android, ios, or web"),
+  ],
+  agentController.registerFcmToken
+);
+
+// DELETE /api/v1/agents/me/fcm-token — unregister a device FCM token (on logout)
+router.delete(
+  "/me/fcm-token",
+  [body("token").notEmpty().withMessage("FCM token is required")],
+  agentController.unregisterFcmToken
+);
+
 // GET /api/v1/agents
 router.get("/", restrictTo("owner", "admin"), agentController.listAgents);
 

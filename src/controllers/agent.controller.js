@@ -245,6 +245,89 @@ const getMe = async (req, res) => {
   }
 };
 
+// ─── Register FCM Token ───────────────────────────────────────────────────────
+// PATCH /api/v1/agents/me/fcm-token
+// Called by the mobile app after login (or when FCM token refreshes).
+// Stores the device token so the server can send push notifications.
+// One agent may have multiple devices — we keep one token per unique token string.
+
+const registerFcmToken = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const { token, platform = "android" } = req.body;
+
+    // Resolve the agent record (works for both tenant and agent tokens)
+    let agent;
+    if (req.userType === "tenant") {
+      agent = await Agent.findOne({ tenantId: req.tenant._id, role: "owner" })
+        .select("+fcmTokens");
+    } else {
+      agent = await Agent.findById(req.userId).select("+fcmTokens");
+    }
+
+    if (!agent) return notFound(res, "Agent not found");
+
+    // Remove any existing entry with this exact token (upsert-style)
+    agent.fcmTokens = agent.fcmTokens.filter((t) => t.token !== token);
+
+    // Cap at 5 devices per agent — drop the oldest if at limit
+    if (agent.fcmTokens.length >= 5) {
+      agent.fcmTokens.sort((a, b) => a.updatedAt - b.updatedAt);
+      agent.fcmTokens.shift();
+    }
+
+    agent.fcmTokens.push({ token, platform, updatedAt: new Date() });
+    await agent.save();
+
+    console.log(`[FCM] Token registered for agent ${agent._id} (${platform})`);
+    return success(res, {}, "FCM token registered");
+  } catch (err) {
+    console.error("registerFcmToken error:", err);
+    return error(res);
+  }
+};
+
+// ─── Unregister FCM Token ─────────────────────────────────────────────────────
+// DELETE /api/v1/agents/me/fcm-token
+// Called by the mobile app on logout to stop receiving push notifications
+// on this device after the session ends.
+
+const unregisterFcmToken = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const { token } = req.body;
+
+    let agent;
+    if (req.userType === "tenant") {
+      agent = await Agent.findOne({ tenantId: req.tenant._id, role: "owner" })
+        .select("+fcmTokens");
+    } else {
+      agent = await Agent.findById(req.userId).select("+fcmTokens");
+    }
+
+    if (!agent) return notFound(res, "Agent not found");
+
+    const before = agent.fcmTokens.length;
+    agent.fcmTokens = agent.fcmTokens.filter((t) => t.token !== token);
+
+    if (agent.fcmTokens.length !== before) {
+      await agent.save();
+      console.log(`[FCM] Token unregistered for agent ${agent._id}`);
+    }
+
+    return success(res, {}, "FCM token removed");
+  } catch (err) {
+    console.error("unregisterFcmToken error:", err);
+    return error(res);
+  }
+};
+
+// ─── Module exports ───────────────────────────────────────────────────────────
+
 module.exports = {
   listAgents,
   getAgent,
@@ -253,4 +336,6 @@ module.exports = {
   updateAgent,
   removeAgent,
   getMe,
+  registerFcmToken,
+  unregisterFcmToken,
 };

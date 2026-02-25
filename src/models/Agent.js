@@ -63,6 +63,20 @@ const agentSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // FCM device token for push notifications (mobile app).
+    // Stored as an array so one agent can be logged in on multiple devices.
+    // Each entry: { token: string, platform: "android"|"ios", updatedAt: Date }
+    fcmTokens: {
+      type: [
+        {
+          token:     { type: String, required: true },
+          platform:  { type: String, enum: ["android", "ios", "web"], default: "android" },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      select: false, // never returned in normal queries — fetched explicitly when needed
+    },
   },
   {
     timestamps: true,
@@ -88,6 +102,7 @@ agentSchema.methods.toSafeObject = function () {
   delete obj.tokenVersion;
   delete obj.inviteToken;
   delete obj.inviteExpires;
+  delete obj.fcmTokens; // never expose device tokens to clients
   return obj;
 };
 
