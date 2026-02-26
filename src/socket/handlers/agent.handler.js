@@ -124,6 +124,7 @@ const agentHandler = (io, socket) => {
           attachments: [],
           isRead: false,
           createdAt: message.createdAt,
+          updatedAt: message.createdAt,
           agent: agent ? { name: agent.name, avatar: agent.avatar } : null,
         },
         conversationId,

@@ -165,6 +165,7 @@ const visitorHandler = (io, socket) => {
           attachments: [],
           isRead: false,
           createdAt: message.createdAt,
+          updatedAt: message.createdAt,
         },
         conversationId: convo._id,
       });
@@ -181,6 +182,7 @@ const visitorHandler = (io, socket) => {
           content: message.content,
           isRead: false,
           createdAt: message.createdAt,
+          updatedAt: message.createdAt,
         },
         conversationId: convo._id,
       });

@@ -421,8 +421,9 @@
       timeEl.textContent = fmtTime(msg.createdAt || Date.now());
 
       var msgAttrs = { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") };
-      // Stamp the server _id so _syncMessages can deduplicate
-      var msgId = (msg._id || msg.id || "").toString();
+      // Stamp the server _id (or a temp id for optimistic messages) so
+      // _syncMessages can deduplicate — temp ids are prefixed "cf_temp_"
+      var msgId = (msg._id || msg.id || msg._tempId || "").toString();
       if (msgId) msgAttrs["data-msg-id"] = msgId;
 
       var msgEl = el("div", msgAttrs, [bubble, timeEl]);
@@ -524,11 +525,13 @@
       return;
     }
 
-    // Optimistic render
+    // Optimistic render — stamp a temp ID so _syncMessages won't duplicate it
+    var tempId = "cf_temp_" + Date.now();
     renderMessage(dom, {
       content:    content,
       senderType: "visitor",
       createdAt:  new Date().toISOString(),
+      _tempId:    tempId,
     });
 
     state.socket.emit("visitor:message", {
@@ -559,19 +562,45 @@
         var msgs = data.data.messages;
         if (!msgs.length) return;
 
-        // Collect all _id values already rendered in the DOM so we don't
-        // duplicate messages that were already shown optimistically or via socket.
+        // Collect all data-msg-id values already in the DOM.
+        // Also collect temp nodes (cf_temp_*) so we can replace them
+        // with confirmed server IDs rather than duplicating.
         var rendered = {};
+        var tempNodes = []; // [{node, content}]
         var existing = dom.messages.querySelectorAll("[data-msg-id]");
         for (var i = 0; i < existing.length; i++) {
-          rendered[existing[i].getAttribute("data-msg-id")] = true;
+          var id = existing[i].getAttribute("data-msg-id");
+          rendered[id] = true;
+          if (id.indexOf("cf_temp_") === 0) {
+            var bubbleEl = existing[i].querySelector(".cf-msg-bubble");
+            tempNodes.push({ node: existing[i], content: bubbleEl ? bubbleEl.textContent : "" });
+          }
         }
 
         msgs.forEach(function(m) {
           var id = (m._id || m.id || "").toString();
           if (!id || rendered[id]) return; // already shown — skip
-          renderMessage(dom, m);
-          rendered[id] = true;
+
+          // Check if this server message matches an optimistic temp bubble
+          // by comparing content. If matched, upgrade the temp node's id
+          // attribute instead of inserting a new bubble.
+          var matched = false;
+          for (var j = 0; j < tempNodes.length; j++) {
+            if (tempNodes[j].content === (m.content || "").trim() &&
+                tempNodes[j].node.getAttribute("data-msg-id").indexOf("cf_temp_") === 0) {
+              // Upgrade: replace temp id with real server id
+              tempNodes[j].node.setAttribute("data-msg-id", id);
+              rendered[id] = true;
+              tempNodes.splice(j, 1); // consume — don't match again
+              matched = true;
+              break;
+            }
+          }
+
+          if (!matched) {
+            renderMessage(dom, m);
+            rendered[id] = true;
+          }
         });
 
         // Advance the cursor to the last message we just rendered
