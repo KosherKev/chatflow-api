@@ -69,7 +69,7 @@
   // ── CSS ─────────────────────────────────────────────────────────────────────
   var CSS = [
     /* Reset scoped to our widget root */
-    "#cf-widget, #cf-widget * { box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif !important; }",
+    "#cf-widget, #cf-widget * { box-sizing: border-box !important; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif !important; }",
 
     /* ── Bubble FAB ── */
     "#cf-bubble { position: fixed; z-index: 2147483640; width: 60px; height: 60px;",
@@ -90,14 +90,14 @@
     "  display: none; pointer-events: none; border: 2px solid #fff; }",
 
     /* ── Panel ── */
-    "#cf-panel { position: fixed; z-index: 2147483639;",
-    "  width: 380px; height: 600px; max-height: calc(100vh - 96px);",
-    "  background: #fff; border-radius: 20px;",
-    "  box-shadow: 0 12px 48px rgba(0,0,0,.16), 0 2px 8px rgba(0,0,0,.08);",
-    "  display: flex; flex-direction: column; overflow: hidden;",
-    "  transform: scale(.92) translateY(20px); opacity: 0; pointer-events: none;",
-    "  transition: transform .28s cubic-bezier(.34,1.56,.64,1), opacity .22s ease; }",
-    "#cf-panel.cf-visible { transform: scale(1) translateY(0); opacity: 1; pointer-events: all; }",
+    "#cf-panel { position: fixed !important; z-index: 2147483639 !important;",
+    "  width: 380px !important; height: 600px !important; max-height: calc(100vh - 96px) !important;",
+    "  background: #fff !important; border-radius: 20px !important;",
+    "  box-shadow: 0 12px 48px rgba(0,0,0,.16), 0 2px 8px rgba(0,0,0,.08) !important;",
+    "  display: flex !important; flex-direction: column !important; overflow: hidden !important;",
+    "  transform: scale(.92) translateY(20px) !important; opacity: 0 !important; pointer-events: none !important;",
+    "  transition: transform .28s cubic-bezier(.34,1.56,.64,1), opacity .22s ease !important; }",
+    "#cf-panel.cf-visible { transform: scale(1) translateY(0) !important; opacity: 1 !important; pointer-events: all !important; }",
 
     /* Panel — mobile full screen */
     "@media (max-width: 480px) {",
@@ -107,29 +107,29 @@
     "}",
 
     /* ── Header ── */
-    "#cf-header { padding: 16px 20px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; min-height: 72px;",
-    "  background: linear-gradient(135deg, currentColor 0%, currentColor 100%); }",
-    "#cf-header-avatar { width: 44px; height: 44px; border-radius: 50%; background: rgba(255,255,255,.22);",
-    "  display: flex; align-items: center; justify-content: center; flex-shrink: 0;",
-    "  border: 2px solid rgba(255,255,255,.3); }",
-    "#cf-header-avatar svg { width: 22px; height: 22px; fill: #fff; }",
-    "#cf-header-info { flex: 1; min-width: 0; }",
-    "#cf-header-name { color: #fff; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; }",
-    "#cf-header-status { display: flex; align-items: center; gap: 5px; margin-top: 3px; }",
-    "#cf-status-dot { width: 7px; height: 7px; border-radius: 50%; background: #86efac; flex-shrink: 0;",
-    "  box-shadow: 0 0 0 2px rgba(134,239,172,.3); }",
-    "#cf-status-dot.cf-offline { background: rgba(255,255,255,.5); box-shadow: none; }",
-    "#cf-status-text { color: rgba(255,255,255,.88); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
-    "#cf-header-close { width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer;",
-    "  background: rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center;",
-    "  flex-shrink: 0; transition: background .15s; -webkit-tap-highlight-color: transparent; }",
-    "#cf-header-close:hover { background: rgba(255,255,255,.3); }",
-    "#cf-header-close:active { background: rgba(255,255,255,.15); }",
-    "#cf-header-close svg { width: 15px; height: 15px; fill: #fff; }",
+    "#cf-header { padding: 16px 20px !important; display: flex !important; align-items: center !important; gap: 12px !important; flex-shrink: 0 !important; min-height: 72px !important;",
+    "  background: currentColor !important; }",
+    "#cf-header-avatar { width: 44px !important; height: 44px !important; border-radius: 50% !important; background: rgba(255,255,255,.22) !important;",
+    "  display: flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0 !important;",
+    "  border: 2px solid rgba(255,255,255,.3) !important; }",
+    "#cf-header-avatar svg { width: 22px !important; height: 22px !important; fill: #fff !important; }",
+    "#cf-header-info { flex: 1 !important; min-width: 0 !important; }",
+    "#cf-header-name { color: #fff !important; font-size: 15px !important; font-weight: 700 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; letter-spacing: -.01em !important; display: block !important; }",
+    "#cf-header-status { display: flex !important; align-items: center !important; gap: 5px !important; margin-top: 3px !important; }",
+    "#cf-status-dot { width: 7px !important; height: 7px !important; border-radius: 50% !important; background: #86efac !important; flex-shrink: 0 !important;",
+    "  box-shadow: 0 0 0 2px rgba(134,239,172,.3) !important; }",
+    "#cf-status-dot.cf-offline { background: rgba(255,255,255,.5) !important; box-shadow: none !important; }",
+    "#cf-status-text { color: rgba(255,255,255,.88) !important; font-size: 12px !important; font-weight: 400 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }",
+    "#cf-header-close { width: 36px !important; height: 36px !important; border-radius: 50% !important; border: none !important; cursor: pointer !important;",
+    "  background: rgba(255,255,255,.18) !important; display: flex !important; align-items: center !important; justify-content: center !important;",
+    "  flex-shrink: 0 !important; -webkit-tap-highlight-color: transparent !important; padding: 0 !important; }",
+    "#cf-header-close:hover { background: rgba(255,255,255,.3) !important; }",
+    "#cf-header-close:active { background: rgba(255,255,255,.15) !important; }",
+    "#cf-header-close svg { width: 15px !important; height: 15px !important; fill: #fff !important; }",
 
     /* ── Messages area ── */
-    "#cf-messages { flex: 1; overflow-y: auto; padding: 20px 16px 8px; display: flex; flex-direction: column;",
-    "  gap: 4px; scroll-behavior: smooth; background: #f8fafc !important; }",
+    "#cf-messages { flex: 1 !important; overflow-y: auto !important; padding: 20px 16px 8px !important; display: flex !important; flex-direction: column !important;",
+    "  gap: 4px !important; scroll-behavior: smooth !important; background: #f8fafc !important; }",
     "#cf-messages::-webkit-scrollbar { width: 4px; }",
     "#cf-messages::-webkit-scrollbar-track { background: transparent; }",
     "#cf-messages::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }",
@@ -144,32 +144,33 @@
     ".cf-msg-group + .cf-msg-group { margin-top: 12px; }",
 
     /* ── Message bubbles ── */
-    ".cf-msg { display: flex; flex-direction: column; max-width: 80%; animation: cf-pop .18s ease; }",
+    ".cf-msg { display: flex !important; flex-direction: column !important; max-width: 80% !important; animation: cf-pop .18s ease !important; }",
     "@keyframes cf-pop { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }",
-    ".cf-msg.cf-visitor { align-self: flex-end; align-items: flex-end; margin-bottom: 2px; }",
-    ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; margin-bottom: 2px; }",
+    ".cf-msg.cf-visitor { align-self: flex-end !important; align-items: flex-end !important; margin-bottom: 2px !important; }",
+    ".cf-msg.cf-agent   { align-self: flex-start !important; align-items: flex-start !important; margin-bottom: 2px !important; }",
     /* Consecutive same-sender messages sit closer together */
-    ".cf-msg.cf-visitor + .cf-msg.cf-visitor { margin-top: 2px; }",
-    ".cf-msg.cf-agent + .cf-msg.cf-agent { margin-top: 2px; }",
+    ".cf-msg.cf-visitor + .cf-msg.cf-visitor { margin-top: 2px !important; }",
+    ".cf-msg.cf-agent + .cf-msg.cf-agent { margin-top: 2px !important; }",
     /* Different sender gets breathing room */
     ".cf-msg.cf-visitor + .cf-msg.cf-agent,",
-    ".cf-msg.cf-agent + .cf-msg.cf-visitor { margin-top: 12px; }",
+    ".cf-msg.cf-agent + .cf-msg.cf-visitor { margin-top: 12px !important; }",
 
-    ".cf-msg-bubble { padding: 12px 18px; border-radius: 20px; font-size: 15px !important; line-height: 1.5 !important;",
-    "  word-break: break-word; white-space: pre-wrap; letter-spacing: -.01em; display: block !important; }",
+    ".cf-msg-bubble { padding: 12px 18px !important; border-radius: 20px !important; font-size: 15px !important; line-height: 1.5 !important;",
+    "  word-break: break-word !important; white-space: pre-wrap !important; letter-spacing: -.01em !important; display: block !important; margin: 0 !important; }",
 
     /* Visitor bubble — brand colored, white text */
     ".cf-msg.cf-visitor .cf-msg-bubble {",
     "  background: currentColor !important; color: #fff !important;",
-    "  border-bottom-right-radius: 5px;",
-    "  box-shadow: 0 1px 4px rgba(0,0,0,.14); }",
+    "  border-bottom-right-radius: 5px !important;",
+    "  box-shadow: 0 1px 4px rgba(0,0,0,.14) !important;",
+    "  border: none !important; }",
 
     /* Agent bubble — soft grey, dark text */
     ".cf-msg.cf-agent .cf-msg-bubble {",
     "  background: #ffffff !important; color: #1e293b !important;",
-    "  border-bottom-left-radius: 5px;",
+    "  border-bottom-left-radius: 5px !important;",
     "  border: 1px solid #e9eef4 !important;",
-    "  box-shadow: 0 1px 3px rgba(0,0,0,.06); }",
+    "  box-shadow: 0 1px 3px rgba(0,0,0,.06) !important; }",
 
     /* Hide time on non-last messages in a same-minute run (.cf-hide-time) */
     ".cf-msg.cf-hide-time .cf-msg-time { display: none !important; }",
