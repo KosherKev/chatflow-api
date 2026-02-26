@@ -69,7 +69,7 @@
   // ── CSS ─────────────────────────────────────────────────────────────────────
   var CSS = [
     /* Reset scoped to our widget root */
-    "#cf-widget, #cf-widget * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif; }",
+    "#cf-widget, #cf-widget * { box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif !important; }",
 
     /* ── Bubble FAB ── */
     "#cf-bubble { position: fixed; z-index: 2147483640; width: 60px; height: 60px;",
@@ -199,25 +199,24 @@
     "  padding: 5px 14px; margin: 4px 0; }",
 
     /* ── Footer / input area ── */
-    "#cf-footer { padding: 12px 16px 14px; border-top: 1px solid #e9eef4; flex-shrink: 0; background: #fff; }",
-    "#cf-input-row { display: flex; align-items: flex-end; gap: 10px; }",
-    "#cf-input { flex: 1; resize: none; border: 1.5px solid #e2e8f0; border-radius: 14px;",
-    "  padding: 11px 16px; font-size: 14px; color: #1e293b; outline: none; background: #f8fafc;",
-    "  max-height: 120px; line-height: 1.5; transition: border-color .15s, background .15s; font-family: inherit; }",
-    "#cf-input:focus { border-color: currentColor; background: #fff; }",
-    "#cf-input::placeholder { color: #a8b8cc; }",
-    "#cf-input:disabled { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }",
-    "#cf-send { width: 42px; height: 42px; border-radius: 12px; border: none; cursor: pointer;",
-    "  display: flex; align-items: center; justify-content: center; flex-shrink: 0;",
-    "  transition: opacity .15s, transform .12s, box-shadow .15s;",
-    "  box-shadow: 0 2px 8px rgba(0,0,0,.15); }",
-    "#cf-send:hover { opacity: .9; box-shadow: 0 3px 10px rgba(0,0,0,.2); }",
-    "#cf-send:active { transform: scale(.92); box-shadow: none; }",
-    "#cf-send svg { width: 18px; height: 18px; fill: #fff; margin-left: 2px; }",
-    "#cf-send:disabled { opacity: .35; cursor: not-allowed; box-shadow: none; }",
-    "#cf-branding { text-align: center; padding: 8px 0 2px; font-size: 11px; color: #c8d4e0; letter-spacing: .01em; }",
-    "#cf-branding a { color: #94a3b8; text-decoration: none; font-weight: 500; }",
-    "#cf-branding a:hover { color: #64748b; }",
+    "#cf-footer { padding: 12px 16px 14px !important; border-top: 1px solid #e9eef4 !important; flex-shrink: 0 !important; background: #fff !important; }",
+    "#cf-input-row { display: flex !important; align-items: flex-end !important; gap: 10px !important; }",
+    "#cf-input { flex: 1 !important; resize: none !important; border: 1.5px solid #e2e8f0 !important; border-radius: 14px !important;",
+    "  padding: 11px 16px !important; font-size: 15px !important; color: #1e293b !important; outline: none !important; background: #f8fafc !important;",
+    "  max-height: 120px !important; line-height: 1.5 !important; font-family: inherit !important;",
+    "  -webkit-appearance: none !important; appearance: none !important;",
+    "  box-shadow: none !important; margin: 0 !important; width: auto !important; }",
+    "#cf-input:focus { border-color: currentColor !important; background: #fff !important; }",
+    "#cf-input::placeholder { color: #a8b8cc !important; }",
+    "#cf-input:disabled { background: #f1f5f9 !important; color: #94a3b8 !important; cursor: not-allowed !important; }",
+    "#cf-send { width: 42px !important; height: 42px !important; border-radius: 12px !important; border: none !important; cursor: pointer !important;",
+    "  display: flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0 !important;",
+    "  box-shadow: 0 2px 8px rgba(0,0,0,.15) !important; padding: 0 !important; margin: 0 !important; }",
+    "#cf-send:active { transform: scale(.92) !important; box-shadow: none !important; }",
+    "#cf-send svg { width: 18px !important; height: 18px !important; fill: #fff !important; margin-left: 2px !important; }",
+    "#cf-send:disabled { opacity: .35 !important; cursor: not-allowed !important; box-shadow: none !important; }",
+    "#cf-branding { text-align: center !important; padding: 8px 0 2px !important; font-size: 11px !important; color: #c8d4e0 !important; letter-spacing: .01em !important; }",
+    "#cf-branding a { color: #94a3b8 !important; text-decoration: none !important; font-weight: 500 !important; }",
 
     /* ── Loading spinner ── */
     "#cf-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1;",
@@ -270,11 +269,19 @@
 
   // ── Inject CSS ──────────────────────────────────────────────────────────────
   function injectStyles(color) {
+    // Remove any previously injected style to avoid duplicates on re-init
+    var old = document.getElementById("cf-styles");
+    if (old) old.parentNode.removeChild(old);
+
     var styleEl = document.createElement("style");
     styleEl.id = "cf-styles";
-    styleEl.textContent = CSS
-      .replace(/currentColor/g, color || "#6366f1");
-    document.head.appendChild(styleEl);
+    styleEl.textContent = CSS.replace(/currentColor/g, color || "#6366f1");
+
+    // Append to <body> so our rules come AFTER all <head> stylesheets
+    // in the cascade, giving us the highest specificity without needing
+    // to add !important to every single property.
+    // Falls back to <head> if body isn't available yet.
+    (document.body || document.head).appendChild(styleEl);
   }
 
   // ── Build DOM ───────────────────────────────────────────────────────────────
@@ -282,8 +289,6 @@
     var color   = config.settings.color    || "#6366f1";
     var pos     = config.settings.position || "bottom-right";
     var isRight = pos !== "bottom-left" && pos !== "left";
-
-    injectStyles(color);
 
     // ── Bubble ────────────────────────────────────────────────────────────────
     var bubble = el("button", { id: "cf-bubble", "aria-label": "Open chat" });
@@ -388,6 +393,10 @@
     wrapper.appendChild(panel);
 
     document.body.appendChild(wrapper);
+    // Inject styles AFTER appending to body so the <style> tag is last
+    // in document order, giving it the highest cascade priority over
+    // any framework CSS (Tailwind, Bootstrap, Next.js global styles, etc.)
+    injectStyles(color);
 
     return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
              input: inputEl, send: sendBtn, notice: noticeEl, loading: loadingEl,
