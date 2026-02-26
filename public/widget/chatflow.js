@@ -425,6 +425,8 @@
       // _syncMessages can deduplicate — temp ids are prefixed "cf_temp_"
       var msgId = (msg._id || msg.id || msg._tempId || "").toString();
       if (msgId) msgAttrs["data-msg-id"] = msgId;
+      // Stamp timestamp so renderMessageAtCorrectPosition can sort by time
+      if (msg.createdAt) msgAttrs["data-ts"] = String(new Date(msg.createdAt).getTime());
 
       var msgEl = el("div", msgAttrs, [bubble, timeEl]);
       dom.messages.insertBefore(msgEl, typingEl);
@@ -441,6 +443,43 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  // ── Insert a message bubble in chronological order ──────────────────────────
+  // Used by _syncMessages to place late-arriving messages (e.g. agent replies
+  // that were missed while not in the room) at the correct position rather than
+  // always appending at the bottom.
+  function renderMessageAtCorrectPosition(dom, msg) {
+    if (!msg || !msg.createdAt) { renderMessage(dom, msg); return; }
+    var ts = new Date(msg.createdAt).getTime();
+    var typingEl = qs("#cf-typing", dom.messages);
+
+    // Find the first existing message node whose timestamp is > msg.createdAt
+    var allNodes = dom.messages.querySelectorAll(".cf-msg[data-msg-id]");
+    var insertBefore = typingEl; // default: append at end (before typing indicator)
+    for (var i = 0; i < allNodes.length; i++) {
+      var nodeTs = allNodes[i].getAttribute("data-ts");
+      if (nodeTs && parseInt(nodeTs, 10) > ts) {
+        insertBefore = allNodes[i];
+        break;
+      }
+    }
+
+    // Build the bubble (same as renderMessage but insert at the found position)
+    if (dom.welcome && dom.welcome.parentNode) {
+      dom.welcome.parentNode.removeChild(dom.welcome);
+    }
+    var isVisitor = msg.senderType === "visitor";
+    var bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
+    var timeEl = el("div", { class: "cf-msg-time" });
+    timeEl.textContent = fmtTime(msg.createdAt);
+    var msgId = (msg._id || msg.id || "").toString();
+    var msgAttrs = { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") };
+    if (msgId) msgAttrs["data-msg-id"] = msgId;
+    msgAttrs["data-ts"] = String(ts);
+    var msgEl = el("div", msgAttrs, [bubble, timeEl]);
+    dom.messages.insertBefore(msgEl, insertBefore);
+    dom.messages.scrollTop = dom.messages.scrollHeight;
   }
 
   // ── Show / hide loading spinner ─────────────────────────────────────────────
@@ -598,7 +637,7 @@
           }
 
           if (!matched) {
-            renderMessage(dom, m);
+            renderMessageAtCorrectPosition(dom, m);
             rendered[id] = true;
           }
         });
@@ -673,12 +712,18 @@
       var msg = data.message;
       if (!msg) return;
 
-      // Save the conversation id from the first message if we didn't have one
-      if (!state.conversationId && data.conversationId) {
-        state.conversationId = data.conversationId.toString();
-        lsSet(LS_CONV_ID, state.conversationId);
-        // Join the room now that we have an id
-        socket.emit("visitor:join", { conversationId: state.conversationId });
+      // Normalise conversationId — MongoDB ObjectId may arrive as an object
+      var rawConvId = data.conversationId || (msg && msg.conversationId);
+      var convId = rawConvId && typeof rawConvId === "object"
+        ? (rawConvId.$oid || rawConvId._id || rawConvId.id || String(rawConvId))
+        : String(rawConvId || "");
+
+      // Save the conversation id from the first message if we didn't have one,
+      // then join the conversation room so subsequent agent messages arrive.
+      if (convId && (!state.conversationId || state.conversationId !== convId)) {
+        state.conversationId = convId;
+        lsSet(LS_CONV_ID, convId);
+        socket.emit("visitor:join", { conversationId: convId });
       }
 
       // Don't re-render our own optimistic visitor messages via socket echo —
@@ -865,7 +910,10 @@
         // over stale localStorage. The server returns the active pending/open
         // conversation for this visitor, which is the authoritative source.
         if (d.existingConversation) {
-          var serverConvId = d.existingConversation.conversationId.toString();
+          var rawId = d.existingConversation.conversationId;
+          var serverConvId = rawId && typeof rawId === "object"
+            ? (rawId.$oid || rawId._id || rawId.id || String(rawId))
+            : String(rawId || "");
           // If the server gave us a different (or first-time) conversationId,
           // reset lastMsgTs so we load the full history rather than a partial since-window.
           if (state.conversationId !== serverConvId) {
