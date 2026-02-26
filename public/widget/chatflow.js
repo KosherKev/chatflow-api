@@ -420,7 +420,12 @@
       var timeEl = el("div", { class: "cf-msg-time" });
       timeEl.textContent = fmtTime(msg.createdAt || Date.now());
 
-      var msgEl = el("div", { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") }, [bubble, timeEl]);
+      var msgAttrs = { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") };
+      // Stamp the server _id so _syncMessages can deduplicate
+      var msgId = (msg._id || msg.id || "").toString();
+      if (msgId) msgAttrs["data-msg-id"] = msgId;
+
+      var msgEl = el("div", msgAttrs, [bubble, timeEl]);
       dom.messages.insertBefore(msgEl, typingEl);
     }
 
@@ -536,7 +541,48 @@
     dom.input.style.height = "auto";
   }
 
-  // ── Auto-resize textarea ─────────────────────────────────────────────────────
+  // ── Silent background message sync ──────────────────────────────────────────
+  // Called after every message:new socket event. Fetches the latest messages
+  // from the REST API and renders any that aren't already in the DOM.
+  // Uses the stored lastMsgTs as a `since` cursor so the request only returns
+  // new messages — not the entire history.
+  function _syncMessages(dom) {
+    if (!state.conversationId || !state.visitorToken) return;
+    var url = API_BASE + "/api/v1/widget/conversations/" + state.conversationId + "/messages?limit=50";
+    if (state.lastMsgTs) {
+      url += "&since=" + encodeURIComponent(state.lastMsgTs);
+    }
+    fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.status !== "success" || !data.data.messages) return;
+        var msgs = data.data.messages;
+        if (!msgs.length) return;
+
+        // Collect all _id values already rendered in the DOM so we don't
+        // duplicate messages that were already shown optimistically or via socket.
+        var rendered = {};
+        var existing = dom.messages.querySelectorAll("[data-msg-id]");
+        for (var i = 0; i < existing.length; i++) {
+          rendered[existing[i].getAttribute("data-msg-id")] = true;
+        }
+
+        msgs.forEach(function(m) {
+          var id = (m._id || m.id || "").toString();
+          if (!id || rendered[id]) return; // already shown — skip
+          renderMessage(dom, m);
+          rendered[id] = true;
+        });
+
+        // Advance the cursor to the last message we just rendered
+        var last = msgs[msgs.length - 1];
+        if (last && last.createdAt) {
+          lsSet(LS_LAST_MSG_TS, last.createdAt);
+          state.lastMsgTs = last.createdAt;
+        }
+      })
+      .catch(function() { /* silent — socket delivery is the primary path */ });
+  }
   function autoResize(input) {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 100) + "px";
@@ -585,21 +631,11 @@
       hideNotice(dom);
       // Re-check agent online status after reconnect
       _pollOnlineStatus();
-      // Catch up on any messages we missed while disconnected
-      if (state.conversationId && state.lastMsgTs) {
-        var url = API_BASE + "/api/v1/widget/conversations/" + state.conversationId + "/messages?since=" + encodeURIComponent(state.lastMsgTs);
-        fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            if (data.status === "success") {
-              data.data.messages.forEach(function(m) { renderMessage(dom, m); });
-              if (data.data.messages.length) {
-                var last = data.data.messages[data.data.messages.length - 1];
-                lsSet(LS_LAST_MSG_TS, last.createdAt);
-                state.lastMsgTs = last.createdAt;
-              }
-            }
-          });
+      // Catch up on any messages we missed while disconnected using the sync helper.
+      // _syncMessages uses the stored lastMsgTs as a since-cursor so it only
+      // fetches new messages, not the entire history.
+      if (state.conversationId) {
+        _syncMessages(dom);
       }
     });
 
@@ -616,19 +652,28 @@
         socket.emit("visitor:join", { conversationId: state.conversationId });
       }
 
-      // Don't re-render our own optimistic visitor messages
-      if (msg.senderType === "visitor") return;
-
-      renderMessage(dom, msg);
-      lsSet(LS_LAST_MSG_TS, msg.createdAt);
-      state.lastMsgTs = msg.createdAt;
-
-      if (!state.open) {
-        updateBadge(dom, state.unread + 1);
-      } else {
-        // Already open — mark as read
-        socket.emit("visitor:read", { conversationId: state.conversationId });
+      // Don't re-render our own optimistic visitor messages via socket echo —
+      // the optimistic render already shows them immediately.
+      // We still run _syncMessages below so the ID gets stamped on the DOM node.
+      if (msg.senderType !== "visitor") {
+        renderMessage(dom, msg);
       }
+
+      // Always update lastMsgTs and badge for agent messages
+      if (msg.senderType !== "visitor") {
+        lsSet(LS_LAST_MSG_TS, msg.createdAt);
+        state.lastMsgTs = msg.createdAt;
+
+        if (!state.open) {
+          updateBadge(dom, state.unread + 1);
+        } else {
+          socket.emit("visitor:read", { conversationId: state.conversationId });
+        }
+      }
+
+      // Background sync: fetch from API to stamp IDs on optimistic messages,
+      // catch any messages the socket may have missed, and keep lastMsgTs current.
+      _syncMessages(dom);
     });
 
     // ── Agent typing ─────────────────────────────────────────────────────────
