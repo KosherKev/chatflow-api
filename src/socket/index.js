@@ -6,6 +6,10 @@ const visitorHandler = require("./handlers/visitor.handler");
 const agentHandler = require("./handlers/agent.handler");
 const { tenantRoom } = require("./rooms");
 
+// Singleton so controllers can emit socket events without circular deps
+let _io = null;
+const getIO = () => _io;
+
 /**
  * Initialise Socket.IO on top of the HTTP server.
  *
@@ -23,10 +27,10 @@ const initSocket = (httpServer) => {
       methods: ["GET", "POST"],
       credentials: true,
     },
-    // Ping every 25s, disconnect after 60s of no pong
     pingInterval: 25000,
     pingTimeout: 60000,
   });
+  _io = io; // store singleton
 
   // ── Auth middleware ──────────────────────────────────────────────────────────
   io.use(async (socket, next) => {
@@ -126,3 +130,4 @@ const initSocket = (httpServer) => {
 };
 
 module.exports = initSocket;
+module.exports.getIO = getIO;

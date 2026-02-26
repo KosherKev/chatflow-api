@@ -56,8 +56,6 @@ const agentHandler = (io, socket) => {
       if (!convo) return;
 
       socket.join(conversationRoom(conversationId));
-      console.log(`[agent:join_conversation] agent ${socket.agentId} joined room: ${conversationRoom(conversationId)}`);
-      console.log(`[agent:join_conversation] all rooms for this socket:`, Array.from(socket.rooms));
       socket.emit("agent:conversation_joined", { conversationId });
 
       // Mark all visitor messages as read since agent opened the conversation
@@ -114,10 +112,7 @@ const agentHandler = (io, socket) => {
       const agent = await Agent.findById(socket.agentId).select("name avatar");
 
       // Emit to everyone in the conversation room (visitor + other agents)
-      const room = conversationRoom(conversationId);
-      const roomSockets = await io.in(room).allSockets();
-      console.log(`[agent:message] emitting to room: ${room}, sockets in room:`, Array.from(roomSockets));
-      io.to(room).emit("message:new", {
+      io.to(conversationRoom(conversationId)).emit("message:new", {
         message: {
           _id: message._id,
           conversationId,

@@ -1,7 +1,10 @@
 const Message = require("../models/Message");
 const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
-const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
+const Agent = require("../models/Agent");
+const { success, error, badRequest, notFound } = require("../utils/apiResponse");
+const { getIO } = require("../socket");
+const { conversationRoom, tenantRoom } = require("../socket/rooms");
 
 // helper
 const resolveTenantId = (req) =>
@@ -75,6 +78,41 @@ const sendMessage = async (req, res) => {
       type,
       content: content.trim(),
     });
+
+    // Broadcast via socket so the widget and other connected clients
+    // receive the message in real-time without polling.
+    const io = getIO();
+    if (io) {
+      const agent = senderType === "agent" && senderId !== "system"
+        ? await Agent.findById(senderId).select("name avatar").lean()
+        : null;
+
+      const socketPayload = {
+        message: {
+          _id: message._id.toString(),
+          conversationId: conversationId.toString(),
+          tenantId: tenantId.toString(),
+          senderId: senderId.toString(),
+          senderType,
+          type,
+          content: message.content,
+          attachments: [],
+          isRead: false,
+          createdAt: message.createdAt,
+          updatedAt: message.createdAt,
+          agent: agent ? { name: agent.name, avatar: agent.avatar } : null,
+        },
+        conversationId: conversationId.toString(),
+      };
+
+      // Emit to conversation room (visitor widget + any other agents viewing this chat)
+      io.to(conversationRoom(conversationId.toString())).emit("message:new", socketPayload);
+
+      // Also emit to tenant room so the agent dashboard unread count updates
+      if (senderType === "visitor") {
+        io.to(tenantRoom(tenantId.toString())).emit("message:new", socketPayload);
+      }
+    }
 
     return success(res, { message }, "Message sent", 201);
   } catch (err) {
