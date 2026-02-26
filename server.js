@@ -24,7 +24,13 @@ app.use(express.urlencoded({ extended: true }));
 app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
 
 // ─── Static Files (Widget Snippet) ───────────────────────────────────────────
-app.use("/widget", express.static("public/widget"));
+// No-cache headers so widget updates are picked up immediately by browsers/CDNs
+app.use("/widget", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  next();
+}, express.static("public/widget"));
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
 app.get("/health", (req, res) => {

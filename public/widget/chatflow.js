@@ -1,6 +1,6 @@
 /*!
  * chatflow.js — Self-contained embed widget
- * Phase 9 | ChatFlow Live Chat
+ * Phase 9 | ChatFlow Live Chat | v1.1.0
  *
  * Usage:
  *   <script>
@@ -129,7 +129,7 @@
 
     /* ── Messages area ── */
     "#cf-messages { flex: 1; overflow-y: auto; padding: 20px 16px 8px; display: flex; flex-direction: column;",
-    "  gap: 4px; scroll-behavior: smooth; background: #f8fafc; }",
+    "  gap: 4px; scroll-behavior: smooth; background: #f8fafc !important; }",
     "#cf-messages::-webkit-scrollbar { width: 4px; }",
     "#cf-messages::-webkit-scrollbar-track { background: transparent; }",
     "#cf-messages::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }",
@@ -149,20 +149,20 @@
     ".cf-msg.cf-visitor { align-self: flex-end; align-items: flex-end; margin-bottom: 2px; }",
     ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; margin-bottom: 2px; }",
 
-    ".cf-msg-bubble { padding: 11px 16px; border-radius: 18px; font-size: 14px; line-height: 1.55;",
-    "  word-break: break-word; white-space: pre-wrap; letter-spacing: -.01em; }",
+    ".cf-msg-bubble { padding: 11px 16px; border-radius: 18px; font-size: 14px !important; line-height: 1.55 !important;",
+    "  word-break: break-word; white-space: pre-wrap; letter-spacing: -.01em; display: block !important; }",
 
     /* Visitor bubble — brand colored, white text */
     ".cf-msg.cf-visitor .cf-msg-bubble {",
-    "  background: currentColor; color: #fff;",
+    "  background: currentColor !important; color: #fff !important;",
     "  border-bottom-right-radius: 5px;",
     "  box-shadow: 0 1px 3px rgba(0,0,0,.12); }",
 
     /* Agent bubble — soft grey, dark text */
     ".cf-msg.cf-agent .cf-msg-bubble {",
-    "  background: #fff; color: #1e293b;",
+    "  background: #ffffff !important; color: #1e293b !important;",
     "  border-bottom-left-radius: 5px;",
-    "  border: 1px solid #e9eef4;",
+    "  border: 1px solid #e9eef4 !important;",
     "  box-shadow: 0 1px 3px rgba(0,0,0,.06); }",
 
     ".cf-msg-time { font-size: 11px; color: #94a3b8; margin-top: 4px; padding: 0 4px; font-weight: 400; }",
