@@ -1,3 +1,4 @@
+const Property = require("../models/Property");
 const { forbidden } = require("../utils/apiResponse");
 
 /**
