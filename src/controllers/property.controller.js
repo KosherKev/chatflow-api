@@ -132,26 +132,20 @@ const getSnippet = async (req, res) => {
 
     const snippetHTML = `<!-- ChatFlow Live Chat Widget -->
 <script>
-  window.ChatFlowConfig = {
-    widgetId: "${property.widgetId}"
-    // Optional: pre-identify your logged-in users
-    // visitor: {
-    //   name: "John Doe",
-    //   email: "john@example.com"
-    // }
-  };
+  window.ChatFlowConfig = { widgetId: "${property.widgetId}" };
 </script>
-<script src="${apiUrl}/widget/chatflow.js" async></script>
+<script src="${apiUrl}/widget/chatflow.js" crossorigin="anonymous" defer></script>
 <!-- End ChatFlow Widget -->`;
 
-    const snippetJS = `// ChatFlow Widget — JS framework / SPA usage
-window.ChatFlowConfig = {
-  widgetId: "${property.widgetId}"
-};
-const s = document.createElement("script");
-s.src = "${apiUrl}/widget/chatflow.js";
-s.async = true;
-document.head.appendChild(s);`;
+    const snippetJS = `// ChatFlow Widget — paste before </body> or run after DOMContentLoaded
+window.ChatFlowConfig = { widgetId: "${property.widgetId}" };
+(function() {
+  var s = document.createElement("script");
+  s.src = "${apiUrl}/widget/chatflow.js";
+  s.crossOrigin = "anonymous";
+  s.defer = true;
+  document.body.appendChild(s);
+})();`;
 
     return success(res, {
       widgetId: property.widgetId,
