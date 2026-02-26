@@ -677,9 +677,11 @@
     socket.on("connect", function() {
       state.connected = true;
       hideNotice(dom);
+      console.log("[ChatFlow] socket connected. id:", socket.id, "conversationId:", state.conversationId);
 
       // Rejoin conversation room if we have one
       if (state.conversationId) {
+        console.log("[ChatFlow] emitting visitor:join with", state.conversationId);
         socket.emit("visitor:join", { conversationId: state.conversationId });
       }
     });
@@ -710,6 +712,7 @@
     // ── New message ──────────────────────────────────────────────────────────
     socket.on("message:new", function(data) {
       var msg = data.message;
+      console.log("[ChatFlow] message:new received", JSON.stringify({ senderType: msg && msg.senderType, convId: data.conversationId, stateConvId: state.conversationId }));
       if (!msg) return;
 
       // Normalise conversationId — MongoDB ObjectId may arrive as an object
@@ -723,6 +726,7 @@
       if (convId && (!state.conversationId || state.conversationId !== convId)) {
         state.conversationId = convId;
         lsSet(LS_CONV_ID, convId);
+        console.log("[ChatFlow] new conversationId set:", convId, "— emitting visitor:join");
         socket.emit("visitor:join", { conversationId: convId });
       }
 
@@ -750,7 +754,9 @@
       _syncMessages(dom);
     });
 
-    // ── Agent typing ─────────────────────────────────────────────────────────
+    socket.on("visitor:joined", function(data) {
+      console.log("[ChatFlow] visitor:joined ack received", JSON.stringify(data));
+    });
     socket.on("agent:typing", function(data) {
       if (!data.isTyping) {
         dom.typing.classList.remove("cf-show");
@@ -911,6 +917,7 @@
         // conversation for this visitor, which is the authoritative source.
         if (d.existingConversation) {
           var rawId = d.existingConversation.conversationId;
+          console.log("[ChatFlow] existingConversation.conversationId raw:", rawId, "type:", typeof rawId);
           var serverConvId = rawId && typeof rawId === "object"
             ? (rawId.$oid || rawId._id || rawId.id || String(rawId))
             : String(rawId || "");

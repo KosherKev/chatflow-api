@@ -136,7 +136,7 @@ const registerVisitor = async (req, res) => {
       visitorToken,
       existingConversation: existingConversation
         ? {
-            conversationId: existingConversation._id,
+            conversationId: existingConversation._id.toString(),
             status:         existingConversation.status,
             unreadByVisitor: existingConversation.unreadByVisitor,
           }
