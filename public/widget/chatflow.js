@@ -369,9 +369,14 @@
     var typingEl = qs("#cf-typing", dom.messages);
 
     var isVisitor = msg.senderType === "visitor";
-    var isSystem  = msg.senderType === "agent" && msg.senderId === "system";
+    // A "system" message is one with a literal "system" senderId AND no real content sender.
+    // Auto-responses from the property (senderId === "system") should render as agent bubbles,
+    // not as centred system notices — they are real replies from the service.
+    // Reserve the system-notice style only for meta events like conversation closure,
+    // which we construct manually in the conversation:closed handler below.
+    var isSystemNotice = msg._isSystemNotice === true;
 
-    if (isSystem) {
+    if (isSystemNotice) {
       var sysEl = el("div", { class: "cf-msg-system", html: msg.content });
       dom.messages.insertBefore(sysEl, typingEl);
     } else {
@@ -441,8 +446,12 @@
   // ── Fetch conversation history via REST ─────────────────────────────────────
   function fetchHistory(dom, conversationId) {
     showLoading(dom, true);
-    var since = state.lastMsgTs || "";
-    var url = API_BASE + "/api/v1/widget/conversations/" + conversationId + "/messages?limit=50" + (since ? "&since=" + encodeURIComponent(since) : "");
+    // On first load (no lastMsgTs), fetch the last 50 messages in full.
+    // On reconnect catch-up, use since= to get only new messages.
+    var url = API_BASE + "/api/v1/widget/conversations/" + conversationId + "/messages?limit=50";
+    if (state.lastMsgTs) {
+      url += "&since=" + encodeURIComponent(state.lastMsgTs);
+    }
     fetch(url, {
       headers: { "Authorization": "Bearer " + state.visitorToken },
     })
@@ -538,6 +547,8 @@
 
     socket.on("reconnect", function() {
       hideNotice(dom);
+      // Re-check agent online status after reconnect
+      _pollOnlineStatus();
       // Catch up on any messages we missed while disconnected
       if (state.conversationId && state.lastMsgTs) {
         var url = API_BASE + "/api/v1/widget/conversations/" + state.conversationId + "/messages?since=" + encodeURIComponent(state.lastMsgTs);
@@ -603,13 +614,36 @@
       }, 4000);
     });
 
+    // ── Agent online / offline (real-time presence) ───────────────────────────
+    // The server emits agent:online / agent:offline to the tenant room only.
+    // Visitor sockets join the conversation room, not the tenant room, so these
+    // events never reach the widget directly. We solve this with a lightweight
+    // 30-second polling interval on the init endpoint so the header status
+    // stays accurate without requiring a full page refresh.
+    function _pollOnlineStatus() {
+      fetch(API_BASE + "/api/v1/widget/init/" + WIDGET_ID)
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (data.status === "success") {
+            var online = !!data.data.isOnline;
+            dom.statusDot.className = online ? "" : "cf-offline";
+            dom.statusText.textContent = online
+              ? "Online — ready to chat"
+              : (state.config && state.config.settings && state.config.settings.offlineMessage
+                  ? state.config.settings.offlineMessage
+                  : "We'll reply soon");
+          }
+        })
+        .catch(function() { /* keep last known state on error */ });
+    }
+    setInterval(_pollOnlineStatus, 30000);
+
     // ── Conversation closed ───────────────────────────────────────────────────
     socket.on("conversation:closed", function() {
       renderMessage(dom, {
-        content:    "This conversation has been closed.",
-        senderType: "agent",
-        senderId:   "system",
-        createdAt:  new Date().toISOString(),
+        content:       "This conversation has been closed.",
+        _isSystemNotice: true,
+        createdAt:     new Date().toISOString(),
       });
       dom.input.disabled = true;
       dom.send.disabled  = true;
@@ -717,10 +751,20 @@
         state.visitorId    = d.visitor.visitorId;
         state.visitorToken = d.visitorToken;
 
-        // Restore conversation if one exists
-        if (d.existingConversation && !state.conversationId) {
-          state.conversationId = d.existingConversation.conversationId.toString();
-          lsSet(LS_CONV_ID, state.conversationId);
+        // Restore conversation if one exists — always trust the server's response
+        // over stale localStorage. The server returns the active pending/open
+        // conversation for this visitor, which is the authoritative source.
+        if (d.existingConversation) {
+          var serverConvId = d.existingConversation.conversationId.toString();
+          // If the server gave us a different (or first-time) conversationId,
+          // reset lastMsgTs so we load the full history rather than a partial since-window.
+          if (state.conversationId !== serverConvId) {
+            state.conversationId = serverConvId;
+            lsSet(LS_CONV_ID, serverConvId);
+            // Wipe the stale timestamp so fetchHistory loads the full 50 messages
+            lsDel(LS_LAST_MSG_TS);
+            state.lastMsgTs = null;
+          }
           if (d.existingConversation.unreadByVisitor > 0) {
             state.unread = d.existingConversation.unreadByVisitor;
           }
