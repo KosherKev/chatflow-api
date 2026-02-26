@@ -53,8 +53,37 @@ const listConversations = async (req, res) => {
       Conversation.countDocuments(query),
     ]);
 
+    // Attach the most recent message to each conversation for preview display.
+    const conversationIds = conversations.map((c) => c._id);
+    const lastMessages = await Message.aggregate([
+      { $match: { conversationId: { $in: conversationIds } } },
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: "$conversationId",
+          content: { $first: "$content" },
+          senderType: { $first: "$senderType" },
+          createdAt: { $first: "$createdAt" },
+        },
+      },
+    ]);
+    const lastMessageMap = {};
+    lastMessages.forEach((m) => {
+      lastMessageMap[m._id.toString()] = {
+        content: m.content,
+        senderType: m.senderType,
+        createdAt: m.createdAt,
+      };
+    });
+
+    const enriched = conversations.map((c) => {
+      const obj = c.toObject();
+      obj.lastMessage = lastMessageMap[c._id.toString()] || null;
+      return obj;
+    });
+
     return success(res, {
-      conversations,
+      conversations: enriched,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
