@@ -36,6 +36,12 @@ const visitorHandler = (io, socket) => {
         socket.join(conversationRoom(conversationId));
         socket.currentConversationId = conversationId;
         socket.emit("visitor:joined", { conversationId });
+
+        // Notify agents in this conversation that the visitor is now online
+        socket.to(conversationRoom(conversationId)).emit("visitor:online", {
+          conversationId,
+          visitorId: socket.visitorId,
+        });
       }
       // If no conversationId provided, visitor is in the widget but hasn't sent
       // a message yet — no room to join until first message creates a conversation
