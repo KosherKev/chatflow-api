@@ -107,7 +107,7 @@
     "}",
 
     /* ── Header ── */
-    "#cf-header { padding: 18px 20px 16px; display: flex; align-items: center; gap: 12px; flex-shrink: 0;",
+    "#cf-header { padding: 16px 20px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; min-height: 72px;",
     "  background: linear-gradient(135deg, currentColor 0%, currentColor 100%); }",
     "#cf-header-avatar { width: 44px; height: 44px; border-radius: 50%; background: rgba(255,255,255,.22);",
     "  display: flex; align-items: center; justify-content: center; flex-shrink: 0;",
@@ -119,10 +119,10 @@
     "#cf-status-dot { width: 7px; height: 7px; border-radius: 50%; background: #86efac; flex-shrink: 0;",
     "  box-shadow: 0 0 0 2px rgba(134,239,172,.3); }",
     "#cf-status-dot.cf-offline { background: rgba(255,255,255,.5); box-shadow: none; }",
-    "#cf-status-text { color: rgba(255,255,255,.88); font-size: 12px; font-weight: 400; }",
-    "#cf-header-close { width: 34px; height: 34px; border-radius: 50%; border: none; cursor: pointer;",
+    "#cf-status-text { color: rgba(255,255,255,.88); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
+    "#cf-header-close { width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer;",
     "  background: rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center;",
-    "  flex-shrink: 0; transition: background .15s; }",
+    "  flex-shrink: 0; transition: background .15s; -webkit-tap-highlight-color: transparent; }",
     "#cf-header-close:hover { background: rgba(255,255,255,.3); }",
     "#cf-header-close:active { background: rgba(255,255,255,.15); }",
     "#cf-header-close svg { width: 15px; height: 15px; fill: #fff; }",
@@ -144,19 +144,25 @@
     ".cf-msg-group + .cf-msg-group { margin-top: 12px; }",
 
     /* ── Message bubbles ── */
-    ".cf-msg { display: flex; flex-direction: column; max-width: 78%; animation: cf-pop .18s ease; }",
+    ".cf-msg { display: flex; flex-direction: column; max-width: 80%; animation: cf-pop .18s ease; }",
     "@keyframes cf-pop { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }",
     ".cf-msg.cf-visitor { align-self: flex-end; align-items: flex-end; margin-bottom: 2px; }",
     ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; margin-bottom: 2px; }",
+    /* Consecutive same-sender messages sit closer together */
+    ".cf-msg.cf-visitor + .cf-msg.cf-visitor { margin-top: 2px; }",
+    ".cf-msg.cf-agent + .cf-msg.cf-agent { margin-top: 2px; }",
+    /* Different sender gets breathing room */
+    ".cf-msg.cf-visitor + .cf-msg.cf-agent,",
+    ".cf-msg.cf-agent + .cf-msg.cf-visitor { margin-top: 12px; }",
 
-    ".cf-msg-bubble { padding: 11px 16px; border-radius: 18px; font-size: 14px !important; line-height: 1.55 !important;",
+    ".cf-msg-bubble { padding: 12px 18px; border-radius: 20px; font-size: 15px !important; line-height: 1.5 !important;",
     "  word-break: break-word; white-space: pre-wrap; letter-spacing: -.01em; display: block !important; }",
 
     /* Visitor bubble — brand colored, white text */
     ".cf-msg.cf-visitor .cf-msg-bubble {",
     "  background: currentColor !important; color: #fff !important;",
     "  border-bottom-right-radius: 5px;",
-    "  box-shadow: 0 1px 3px rgba(0,0,0,.12); }",
+    "  box-shadow: 0 1px 4px rgba(0,0,0,.14); }",
 
     /* Agent bubble — soft grey, dark text */
     ".cf-msg.cf-agent .cf-msg-bubble {",
@@ -165,7 +171,10 @@
     "  border: 1px solid #e9eef4 !important;",
     "  box-shadow: 0 1px 3px rgba(0,0,0,.06); }",
 
-    ".cf-msg-time { font-size: 11px; color: #94a3b8; margin-top: 4px; padding: 0 4px; font-weight: 400; }",
+    /* Hide time on non-last messages in a same-minute run (.cf-hide-time) */
+    ".cf-msg.cf-hide-time .cf-msg-time { display: none !important; }",
+
+    ".cf-msg-time { font-size: 12px; color: #94a3b8; margin-top: 5px; padding: 0 4px; font-weight: 400; }",
 
     /* ── Agent typing indicator ── */
     "#cf-typing { display: none; align-self: flex-start; padding: 12px 16px;",
@@ -394,6 +403,41 @@
     return h + ":" + (m < 10 ? "0" + m : m) + " " + ampm;
   }
 
+  // Returns "YYYY-MM-DDTHH:MM" — used to group messages by minute
+  function _minuteKey(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate() + "T"
+      + d.getHours() + ":" + d.getMinutes();
+  }
+
+  // After inserting msgEl, collapse timestamps on consecutive same-sender
+  // same-minute siblings so only the last message in a run shows the time.
+  function _updateTimestamps(dom, msgEl) {
+    var cls = msgEl.classList.contains("cf-visitor") ? "cf-visitor" : "cf-agent";
+    var ts  = msgEl.getAttribute("data-ts");
+    var min = ts ? _minuteKey(parseInt(ts, 10)) : null;
+
+    // Look at previous real message sibling
+    var prev = msgEl.previousElementSibling;
+    while (prev && (prev.id === "cf-typing" || prev.id === "cf-welcome" || prev.classList.contains("cf-date-sep") || prev.classList.contains("cf-msg-system"))) {
+      prev = prev.previousElementSibling;
+    }
+
+    if (prev && prev.classList.contains(cls)) {
+      var prevTs = prev.getAttribute("data-ts");
+      var prevMin = prevTs ? _minuteKey(parseInt(prevTs, 10)) : null;
+      if (min && prevMin && min === prevMin) {
+        // Same sender, same minute — hide time on the previous bubble, show on this one
+        prev.classList.add("cf-hide-time");
+        msgEl.classList.remove("cf-hide-time");
+        return;
+      }
+    }
+
+    // Different sender or different minute — ensure time is visible
+    msgEl.classList.remove("cf-hide-time");
+  }
+
   // ── Render a message bubble ─────────────────────────────────────────────────
   function renderMessage(dom, msg, scroll) {
     // Remove welcome text once first message appears
@@ -430,6 +474,7 @@
 
       var msgEl = el("div", msgAttrs, [bubble, timeEl]);
       dom.messages.insertBefore(msgEl, typingEl);
+      _updateTimestamps(dom, msgEl);
     }
 
     if (scroll !== false) {
@@ -479,6 +524,7 @@
     msgAttrs["data-ts"] = String(ts);
     var msgEl = el("div", msgAttrs, [bubble, timeEl]);
     dom.messages.insertBefore(msgEl, insertBefore);
+    _updateTimestamps(dom, msgEl);
     dom.messages.scrollTop = dom.messages.scrollHeight;
   }
 
