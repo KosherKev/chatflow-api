@@ -181,11 +181,11 @@
     ".cf-msg-time { font-size: 12px; color: #94a3b8; margin-top: 5px; padding: 0 4px; font-weight: 400; }",
 
     /* ── Agent typing indicator ── */
-    "#cf-typing { display: none; align-self: flex-start; padding: 12px 16px;",
+    "#cf-typing { display: none !important; align-self: flex-start; padding: 12px 16px;",
     "  background: #fff; border-radius: 18px; border-bottom-left-radius: 5px;",
     "  border: 1px solid #e9eef4; box-shadow: 0 1px 3px rgba(0,0,0,.06); gap: 5px;",
     "  margin-bottom: 2px; }",
-    "#cf-typing.cf-show { display: flex; animation: cf-pop .18s ease; }",
+    "#cf-typing.cf-show { display: flex !important; animation: cf-pop .18s ease; }",
     "#cf-typing span { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8;",
     "  animation: cf-bounce 1s infinite ease-in-out; }",
     "#cf-typing span:nth-child(1) { animation-delay: 0s; }",
