@@ -101,7 +101,7 @@
     /* Panel — responsive */
     "@media (max-width: 480px) {",
     "  #cf-panel { width: 100vw; height: 100%; max-height: 100%; border-radius: 0; bottom: 0 !important; right: 0 !important; left: 0 !important; }",
-    "  #cf-bubble { bottom: 16px !important; right: 16px !important; }",
+    "  #cf-bubble { bottom: 16px !important; }",
     "}",
 
     /* Header */
@@ -122,7 +122,7 @@
     "#cf-header-close svg { width: 16px; height: 16px; fill: #fff; }",
 
     /* Messages area */
-    "#cf-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px;",
+    "#cf-messages { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px;",
     "  scroll-behavior: smooth; }",
     "#cf-messages::-webkit-scrollbar { width: 4px; }",
     "#cf-messages::-webkit-scrollbar-track { background: transparent; }",
@@ -133,11 +133,11 @@
     "#cf-welcome p { font-size: 14px; color: #64748b; line-height: 1.5; }",
 
     /* Message bubbles */
-    ".cf-msg { display: flex; flex-direction: column; max-width: 82%; animation: cf-pop .2s ease; }",
+    ".cf-msg { display: flex; flex-direction: column; max-width: 75%; animation: cf-pop .2s ease; }",
     "@keyframes cf-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }",
     ".cf-msg.cf-visitor { align-self: flex-end; align-items: flex-end; }",
     ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; }",
-    ".cf-msg-bubble { padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.5;",
+    ".cf-msg-bubble { padding: 10px 16px; border-radius: 16px; font-size: 14px; line-height: 1.5;",
     "  word-break: break-word; white-space: pre-wrap; }",
     ".cf-msg.cf-visitor .cf-msg-bubble { background: currentColor; color: #fff; border-bottom-right-radius: 4px; }",
     ".cf-msg.cf-agent   .cf-msg-bubble { background: #f1f5f9; color: #1e293b; border-bottom-left-radius: 4px; }",
@@ -237,8 +237,8 @@
   // ── Build DOM ───────────────────────────────────────────────────────────────
   function buildDOM(config) {
     var color   = config.settings.color    || "#6366f1";
-    var pos     = config.settings.position || "right";
-    var isRight = pos !== "left";
+    var pos     = config.settings.position || "bottom-right";
+    var isRight = pos !== "bottom-left" && pos !== "left";
 
     injectStyles(color);
 
