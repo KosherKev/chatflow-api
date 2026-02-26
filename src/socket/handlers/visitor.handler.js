@@ -35,6 +35,7 @@ const visitorHandler = (io, socket) => {
 
         socket.join(conversationRoom(conversationId));
         socket.currentConversationId = conversationId;
+        console.log(`[visitor:join] socket ${socket.id} joined room: ${conversationRoom(conversationId)}`);
         socket.emit("visitor:joined", { conversationId });
 
         // Notify agents in this conversation that the visitor is now online
