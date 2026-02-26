@@ -84,10 +84,13 @@
     "#cf-bubble.cf-open .cf-close-icon { display: block; }",
 
     /* ── Unread badge ── */
-    "#cf-badge { position: fixed; z-index: 2147483641; min-width: 20px; height: 20px; padding: 0 5px;",
-    "  border-radius: 10px; background: #ef4444; color: #fff;",
-    "  font-size: 11px; font-weight: 700; line-height: 20px; text-align: center;",
-    "  display: none; pointer-events: none; border: 2px solid #fff; }",
+    "#cf-badge { position: fixed; z-index: 2147483641; min-width: 22px; height: 22px; padding: 0 6px;",
+    "  border-radius: 11px; background: #ef4444; color: #fff;",
+    "  font-size: 12px; font-weight: 700; line-height: 22px; text-align: center;",
+    "  display: none; pointer-events: none; border: 2.5px solid #fff;",
+    "  box-shadow: 0 2px 8px rgba(239,68,68,.5); }",
+    "#cf-badge.cf-show { display: block; animation: cf-badge-pop .25s cubic-bezier(.34,1.56,.64,1); }",
+    "@keyframes cf-badge-pop { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }",
 
     /* ── Panel ── */
     "#cf-panel { position: fixed !important; z-index: 2147483639 !important;",
@@ -119,7 +122,7 @@
     "#cf-status-dot { width: 7px !important; height: 7px !important; border-radius: 50% !important; background: #86efac !important; flex-shrink: 0 !important;",
     "  box-shadow: 0 0 0 2px rgba(134,239,172,.3) !important; }",
     "#cf-status-dot.cf-offline { background: rgba(255,255,255,.5) !important; box-shadow: none !important; }",
-    "#cf-status-text { color: rgba(255,255,255,.88) !important; font-size: 12px !important; font-weight: 400 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }",
+    "#cf-status-text { color: rgba(255,255,255,.88) !important; font-size: 12px !important; font-weight: 400 !important; line-height: 1.4 !important; white-space: normal !important; overflow: visible !important; }",
     "#cf-header-close { width: 36px !important; height: 36px !important; border-radius: 50% !important; border: none !important; cursor: pointer !important;",
     "  background: rgba(255,255,255,.18) !important; display: flex !important; align-items: center !important; justify-content: center !important;",
     "  flex-shrink: 0 !important; -webkit-tap-highlight-color: transparent !important; padding: 0 !important; }",
@@ -307,8 +310,8 @@
     // ── Unread badge ───────────────────────────────────────────────────────────
     var badge = el("div", { id: "cf-badge" });
     badge.style.cssText = [
-      "bottom:52px",
-      (isRight ? "right:16px" : "left:16px"),
+      "bottom:66px",   // 20px (bubble bottom) + 60px (bubble height) - 14px (overlap) = 66px
+      (isRight ? "right:12px" : "left:12px"),  // Hug the top-right/left corner of bubble
     ].join(";");
 
     // ── Panel ─────────────────────────────────────────────────────────────────
@@ -548,7 +551,14 @@
   function updateBadge(dom, count) {
     state.unread = count;
     dom.badge.textContent = count > 9 ? "9+" : String(count);
-    dom.badge.style.display = (count > 0 && !state.open) ? "block" : "none";
+    var show = count > 0 && !state.open;
+    if (show) {
+      dom.badge.style.display = "block";
+      dom.badge.classList.add("cf-show");
+    } else {
+      dom.badge.style.display = "none";
+      dom.badge.classList.remove("cf-show");
+    }
   }
 
   // ── Show notice bar ─────────────────────────────────────────────────────────
