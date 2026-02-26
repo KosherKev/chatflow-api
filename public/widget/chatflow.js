@@ -139,7 +139,7 @@
     ".cf-msg.cf-agent   { align-self: flex-start; align-items: flex-start; }",
     ".cf-msg-bubble { padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.5;",
     "  word-break: break-word; white-space: pre-wrap; }",
-    ".cf-msg.cf-visitor .cf-msg-bubble { color: #fff; border-bottom-right-radius: 4px; }",
+    ".cf-msg.cf-visitor .cf-msg-bubble { background: currentColor; color: #fff; border-bottom-right-radius: 4px; }",
     ".cf-msg.cf-agent   .cf-msg-bubble { background: #f1f5f9; color: #1e293b; border-bottom-left-radius: 4px; }",
     ".cf-msg-time { font-size: 11px; color: #94a3b8; margin-top: 3px; padding: 0 4px; }",
 

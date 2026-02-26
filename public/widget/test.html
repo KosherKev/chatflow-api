@@ -127,11 +127,11 @@
       border-top: 1px solid #e2e8f0;
     }
   </style>
-</head>
 <script>
-  window.ChatFlowConfig = { widgetId: "cf_your_widget_id" };
+  window.ChatFlowConfig = { widgetId: "cf_rR30Hgz0FZXdj" };
 </script>
-<script src="http://localhost:3500/widget/chatflow.js" nonce="widget-script"></script>
+<script src="https://chatflow-api-280q.onrender.com/widget/chatflow.js" crossorigin="anonymous" defer"></script>
+</head>
 <body>
 
 <header>
@@ -207,7 +207,7 @@
   // Fetch a real widgetId dynamically for this test page
   // In production you'd hardcode the widgetId from your dashboard
   (function() {
-    var API = "http://localhost:3500";
+    var API = "https://chatflow-api-280q.onrender.com";
 
     // Try to get the first active property's widgetId
     fetch(API + "/health")
@@ -217,7 +217,7 @@
         return fetch(API + "/api/v1/auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: "kevin@techknowslogic.com", password: "password123" }),
+          body: JSON.stringify({ email: "kevin@icloud.com.com", password: "password123" }),
         });
       })
       .then(function(r) { return r.json(); })
