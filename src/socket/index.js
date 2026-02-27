@@ -106,7 +106,7 @@ const initSocket = (httpServer) => {
 
     // ── Disconnect ─────────────────────────────────────────────────────────────
     socket.on("disconnect", async () => {
-      if (socket.socketType === "agent") {
+      if (socket.socketType === "agent" && socket.agentId) {
         try {
           await Agent.findByIdAndUpdate(socket.agentId, {
             isOnline: false,

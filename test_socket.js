@@ -27,7 +27,7 @@ async function run() {
 
   // ── 1. Login tenant ──────────────────────────────────────────────────────────
   const loginRes = await rest("POST", "/api/v1/auth/login", {
-    email: "kevin@techknowslogic.com",
+    email: "kevinafenyo@icloud.com",
     password: "password123",
   });
   const agentToken = loginRes.data.accessToken;

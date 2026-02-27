@@ -17,6 +17,11 @@ const agentHandler = (io, socket) => {
   // Called once on dashboard load.
   socket.on("agent:join", async () => {
     try {
+      if (!socket.agentId || !socket.tenantId) {
+        console.error("agent:join called with missing socket identity — auth may have failed");
+        return;
+      }
+      console.log(`agent:join received ✓ agentId=${socket.agentId} tenantId=${socket.tenantId}`);
       // Join the tenant-wide room (receives all new conversations + messages)
       socket.join(tenantRoom(socket.tenantId));
       // Join personal room for targeted events

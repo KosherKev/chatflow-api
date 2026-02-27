@@ -128,7 +128,7 @@ const sendTenantWelcome = (tenantEmail, tenantName) =>
  * 2. Agent invite email — sent when an owner invites a new agent
  */
 const sendAgentInvite = (agentEmail, agentName, tenantName, inviteToken) => {
-  const acceptUrl = `${APP_URL}/accept-invite?token=${inviteToken}`;
+  const acceptUrl = `${APP_URL}/api/agent/accept-invite?token=${inviteToken}`;
   return send({
     to:      agentEmail,
     subject: `You're invited to join ${tenantName} on ${APP_NAME}`,
