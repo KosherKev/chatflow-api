@@ -284,6 +284,33 @@ const visitorHandler = (io, socket) => {
     });
   });
 
+  // Panel open → broadcast visitor:online
+  socket.on("visitor:panel_open", async ({ conversationId }) => {
+    try {
+      if (!conversationId) return;
+      socket.join(conversationRoom(conversationId));
+      io.to(conversationRoom(conversationId)).emit("visitor:online", {
+        conversationId,
+        visitorId: socket.visitorId,
+      });
+    } catch (err) {
+      console.error("visitor:panel_open error", err.message);
+    }
+  });
+
+  // Panel close → broadcast visitor:offline
+  socket.on("visitor:panel_close", async ({ conversationId }) => {
+    try {
+      if (!conversationId) return;
+      io.to(conversationRoom(conversationId)).emit("visitor:offline", {
+        conversationId,
+        visitorId: socket.visitorId,
+      });
+    } catch (err) {
+      console.error("visitor:panel_close error", err.message);
+    }
+  });
+
   // ── visitor:read ─────────────────────────────────────────────────────────────
   // Visitor has read messages — reset unread counter
   // Payload: { conversationId }

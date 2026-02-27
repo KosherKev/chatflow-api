@@ -580,6 +580,7 @@
     // Mark as read
     if (state.conversationId && state.socket && state.connected) {
       state.socket.emit("visitor:read", { conversationId: state.conversationId });
+      state.socket.emit("visitor:panel_open", { conversationId: state.conversationId });
     }
     dom.messages.scrollTop = dom.messages.scrollHeight;
   }
@@ -588,6 +589,9 @@
     state.open = false;
     dom.panel.classList.remove("cf-visible");
     dom.bubble.classList.remove("cf-open");
+    if (state.conversationId && state.socket && state.connected) {
+      state.socket.emit("visitor:panel_close", { conversationId: state.conversationId });
+    }
   }
 
   // ── Fetch conversation history via REST ─────────────────────────────────────
@@ -747,6 +751,9 @@
       // Rejoin conversation room if we have one
       if (state.conversationId) {
         socket.emit("visitor:join", { conversationId: state.conversationId });
+        if (state.open) {
+          socket.emit("visitor:panel_open", { conversationId: state.conversationId });
+        }
       }
     });
 
