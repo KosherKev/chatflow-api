@@ -377,7 +377,7 @@
     var sendBtn = el("button", { id: "cf-send", "aria-label": "Send message", style: "background:" + color });
     sendBtn.appendChild(svgIcon(ICON_SEND));
 
-    var branding = el("div", { id: "cf-branding", html: 'Powered by <a href="https://chatflow.app" target="_blank" rel="noopener">ChatFlow</a>' });
+    var branding = el("div", { id: "cf-branding", html: 'Powered by <a href="https://bevingh.com" target="_blank" rel="noopener">Bevin</a>' });
 
     var footer = el("div", { id: "cf-footer" }, [
       noticeEl,
@@ -665,9 +665,22 @@
       url += "&since=" + encodeURIComponent(state.lastMsgTs);
     }
     fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
-      .then(function(r) { return r.json(); })
+      .then(function(r) {
+        // If the visitor token has expired, refresh identity then retry once
+        if (r.status === 401) {
+          return new Promise(function(resolve) {
+            registerVisitor(state.config, function(err) {
+              if (err) return resolve(null);
+              fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
+                .then(function(rr) { resolve(rr.json()); })
+                .catch(function() { resolve(null); });
+            });
+          });
+        }
+        return r.json();
+      })
       .then(function(data) {
-        if (data.status !== "success" || !data.data.messages) return;
+        if (!data || data.status !== "success" || !data.data.messages) return;
         var msgs = data.data.messages;
         if (!msgs.length) return;
 
@@ -777,6 +790,11 @@
       // fetches new messages, not the entire history.
       if (state.conversationId) {
         _syncMessages(dom);
+        // If panel is open, mark as read and scroll to bottom
+        if (state.open) {
+          socket.emit("visitor:read", { conversationId: state.conversationId });
+          dom.messages.scrollTop = dom.messages.scrollHeight;
+        }
       }
     });
 
@@ -866,6 +884,14 @@
         .catch(function() { /* keep last known state on error */ });
     }
     setInterval(_pollOnlineStatus, 30000);
+
+    // ── Background message sync while panel is open ────────────────────────────
+    // Guards against missed socket events during brief network hiccups.
+    setInterval(function() {
+      if (state.open && state.conversationId) {
+        _syncMessages(dom);
+      }
+    }, 10000);
 
     // ── Conversation closed ───────────────────────────────────────────────────
     socket.on("conversation:closed", function() {
