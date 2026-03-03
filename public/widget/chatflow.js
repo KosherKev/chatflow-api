@@ -385,7 +385,7 @@
 
     var attachBtn = el("button", { id: "cf-attach", "aria-label": "Add attachment" });
     attachBtn.textContent = "📎";
-    var fileInput = el("input", { type: "file", style: "display:none" });
+    var fileInput = el("input", { type: "file", accept: "*/*", style: "display:none" });
     var footer = el("div", { id: "cf-footer" }, [
       noticeEl,
       el("div", { id: "cf-input-row" }, [attachBtn, inputEl, sendBtn]),
@@ -417,6 +417,8 @@
       var form = new FormData();
       form.append("conversationId", state.conversationId);
       form.append("file", fileInput.files[0]);
+      var name = fileInput.files[0].name || "";
+      form.append("content", name);
       attachBtn.disabled = true;
       fetch(API_BASE + "/api/v1/upload", {
         method: "POST",
@@ -498,7 +500,26 @@
       var sysEl = el("div", { class: "cf-msg-system", html: msg.content });
       dom.messages.insertBefore(sysEl, typingEl);
     } else {
-      var bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
+      var bubble;
+      if (msg.attachments && msg.attachments.length && (msg.type === "image")) {
+        bubble = el("div", { class: "cf-msg-bubble" });
+        var img = document.createElement("img");
+        img.src = msg.attachments[0].url;
+        img.alt = msg.attachments[0].name || "image";
+        img.style.maxWidth = "200px";
+        img.style.borderRadius = "14px";
+        bubble.appendChild(img);
+      } else if (msg.attachments && msg.attachments.length && (msg.type === "file")) {
+        bubble = el("div", { class: "cf-msg-bubble" });
+        var a = document.createElement("a");
+        a.href = msg.attachments[0].url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = msg.attachments[0].name || "Download file";
+        bubble.appendChild(a);
+      } else {
+        bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
+      }
       var timeEl = el("div", { class: "cf-msg-time" });
       timeEl.textContent = fmtTime(msg.createdAt || Date.now());
 
