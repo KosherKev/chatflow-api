@@ -219,6 +219,10 @@
     "#cf-send:active { transform: scale(.92) !important; box-shadow: none !important; }",
     "#cf-send svg { width: 18px !important; height: 18px !important; fill: #fff !important; margin-left: 2px !important; }",
     "#cf-send:disabled { opacity: .35 !important; cursor: not-allowed !important; box-shadow: none !important; }",
+    "#cf-attach { width: 42px !important; height: 42px !important; border-radius: 12px !important; border: none !important; cursor: pointer !important;",
+    "  display: flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0 !important;",
+    "  background: #f1f5f9 !important; color: #0f172a !important; box-shadow: 0 2px 8px rgba(0,0,0,.06) !important; padding: 0 !important; margin: 0 !important; }",
+    "#cf-attach:disabled { opacity: .35 !important; cursor: not-allowed !important; box-shadow: none !important; }",
     "#cf-branding { text-align: center !important; padding: 8px 0 2px !important; font-size: 11px !important; color: #c8d4e0 !important; letter-spacing: .01em !important; }",
     "#cf-branding a { color: #94a3b8 !important; text-decoration: none !important; font-weight: 500 !important; }",
 
@@ -379,11 +383,15 @@
 
     var branding = el("div", { id: "cf-branding", html: 'Powered by <a href="https://bevingh.com" target="_blank" rel="noopener">Bevin</a>' });
 
+    var attachBtn = el("button", { id: "cf-attach", "aria-label": "Add attachment" });
+    attachBtn.textContent = "📎";
+    var fileInput = el("input", { type: "file", style: "display:none" });
     var footer = el("div", { id: "cf-footer" }, [
       noticeEl,
-      el("div", { id: "cf-input-row" }, [inputEl, sendBtn]),
+      el("div", { id: "cf-input-row" }, [attachBtn, inputEl, sendBtn]),
       config.settings.showBranding !== false ? branding : null,
     ]);
+    footer.appendChild(fileInput);
 
     panel.appendChild(header);
     panel.appendChild(loadingEl);
@@ -401,6 +409,23 @@
     // in document order, giving it the highest cascade priority over
     // any framework CSS (Tailwind, Bootstrap, Next.js global styles, etc.)
     injectStyles(color);
+
+    attachBtn.addEventListener("click", function() { fileInput.click(); });
+    fileInput.addEventListener("change", function() {
+      if (!fileInput.files || !fileInput.files[0]) return;
+      if (!state.conversationId || !state.visitorToken) return;
+      var form = new FormData();
+      form.append("conversationId", state.conversationId);
+      form.append("file", fileInput.files[0]);
+      attachBtn.disabled = true;
+      fetch(API_BASE + "/api/v1/upload", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + state.visitorToken },
+        body: form,
+      })
+      .then(function() { attachBtn.disabled = false; fileInput.value = ""; })
+      .catch(function() { attachBtn.disabled = false; fileInput.value = ""; });
+    });
 
     return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
              input: inputEl, send: sendBtn, notice: noticeEl, loading: loadingEl,

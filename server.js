@@ -6,6 +6,7 @@ const helmet = require("helmet");
 const morgan = require("morgan");
 const connectDB = require("./src/config/db");
 const initSocket = require("./src/socket/index");
+const path = require("path");
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -31,6 +32,11 @@ app.use("/widget", (req, res, next) => {
   res.setHeader("Expires", "0");
   next();
 }, express.static("public/widget"));
+
+// Accept-invite page
+app.get("/accept-invite", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "accept-invite.html"));
+});
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
 app.get("/health", (req, res) => {
