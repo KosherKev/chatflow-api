@@ -4,6 +4,8 @@ const Message = require("../models/Message");
 const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
+const { getIO } = require("../socket");
+const { conversationRoom, tenantRoom } = require("../socket/rooms");
 
 // helper
 const resolveTenantId = (req) =>
@@ -110,6 +112,33 @@ const uploadAttachment = async (req, res) => {
         if (req.agent?._id) updates.$set.assignedAgentId = req.agent._id;
       }
       await Conversation.findByIdAndUpdate(conversationId, updates);
+    }
+
+    // Broadcast via socket so widget and agent dashboards update in real-time
+    try {
+      const io = getIO();
+      if (io) {
+        const socketPayload = {
+          message: {
+            _id: message._id.toString(),
+            conversationId: conversationId.toString(),
+            tenantId: tenantId.toString(),
+            senderId: senderId?.toString() || "system",
+            senderType,
+            type: isImage ? "image" : "file",
+            content: message.content,
+            attachments: [attachment],
+            isRead: false,
+            createdAt: message.createdAt,
+            updatedAt: message.createdAt,
+          },
+          conversationId: conversationId.toString(),
+        };
+        io.to(conversationRoom(conversationId.toString())).emit("message:new", socketPayload);
+        io.to(tenantRoom(tenantId.toString())).emit("message:new", socketPayload);
+      }
+    } catch (e) {
+      console.warn("uploadAttachment socket emit failed:", e.message);
     }
 
     return created(res, { message }, "File uploaded and message sent");

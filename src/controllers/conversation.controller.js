@@ -225,13 +225,28 @@ const getMessages = async (req, res) => {
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
-    const [messages, total] = await Promise.all([
+    const [rawMessages, total] = await Promise.all([
       Message.find(query)
+        .select("_id conversationId tenantId senderId senderType type content attachments isRead readAt createdAt updatedAt")
         .sort({ createdAt: 1 })
         .skip(skip)
-        .limit(parseInt(limit)),
+        .limit(parseInt(limit))
+        .lean(),
       Message.countDocuments({ conversationId }),
     ]);
+
+    // Prune attachment fields (omit publicId/internal metadata)
+    const messages = rawMessages.map((m) => {
+      if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+        m.attachments = m.attachments.map((a) => ({
+          url: a.url,
+          type: a.type,
+          name: a.name,
+          size: a.size,
+        }));
+      }
+      return m;
+    });
 
     // Mark visitor messages as read since agent is fetching them
     await Message.updateMany(
