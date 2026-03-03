@@ -21,11 +21,11 @@ const resolveTenantId = (req) =>
 const listAgents = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
-    const agents = await Agent.find({ tenantId }).sort({ createdAt: 1 });
-    return success(res, {
-      agents: agents.map((a) => a.toSafeObject()),
-      count: agents.length,
-    });
+    const agents = await Agent.find({ tenantId })
+      .select("_id tenantId name email role avatar isOnline lastSeen status createdAt updatedAt")
+      .sort({ createdAt: 1 })
+      .lean();
+    return success(res, { agents, count: agents.length });
   } catch (err) {
     console.error("listAgents error:", err);
     return error(res);
@@ -37,9 +37,11 @@ const listAgents = async (req, res) => {
 const getAgent = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
-    const agent = await Agent.findOne({ _id: req.params.agentId, tenantId });
+    const agent = await Agent.findOne({ _id: req.params.agentId, tenantId })
+      .select("_id tenantId name email role avatar isOnline lastSeen status createdAt updatedAt")
+      .lean();
     if (!agent) return notFound(res, "Agent not found");
-    return success(res, { agent: agent.toSafeObject() });
+    return success(res, { agent });
   } catch (err) {
     console.error("getAgent error:", err);
     return error(res);

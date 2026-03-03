@@ -10,8 +10,35 @@ const resolveTenantId = (req) => (req.tenant?._id || req.agent?.tenantId).toStri
 const listProperties = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
-    const properties = await Property.find({ tenantId, isActive: true }).sort({ createdAt: -1 });
-    return success(res, { properties, count: properties.length });
+    const properties = await Property.find({ tenantId, isActive: true })
+      .select("_id tenantId name domain widgetId isActive settings")
+      .sort({ createdAt: -1 })
+      .lean();
+    // Prune settings to essential keys used by app/widget
+    const pruned = properties.map((p) => ({
+      _id:        p._id,
+      tenantId:   p.tenantId,
+      name:       p.name,
+      domain:     p.domain,
+      widgetId:   p.widgetId,
+      isActive:   p.isActive,
+      settings: {
+        welcomeMessage:           p.settings?.welcomeMessage,
+        color:                    p.settings?.color,
+        position:                 p.settings?.position,
+        domainRestrictionEnabled: p.settings?.domainRestrictionEnabled,
+        offlineMessage:           p.settings?.offlineMessage,
+        autoResponse: {
+          enabled: p.settings?.autoResponse?.enabled,
+          message: p.settings?.autoResponse?.message,
+        },
+        operatingHours: {
+          enabled:  p.settings?.operatingHours?.enabled,
+          timezone: p.settings?.operatingHours?.timezone,
+        },
+      },
+    }));
+    return success(res, { properties: pruned, count: pruned.length });
   } catch (err) {
     console.error("listProperties error:", err);
     return error(res);
@@ -41,9 +68,23 @@ const createProperty = async (req, res) => {
 const getProperty = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
-    const property = await Property.findOne({ _id: req.params.propertyId, tenantId });
+    const property = await Property.findOne({ _id: req.params.propertyId, tenantId })
+      .select("_id tenantId name domain widgetId isActive settings createdAt updatedAt")
+      .lean();
     if (!property) return notFound(res, "Property not found");
-    return success(res, { property });
+    // Return full settings needed by detail screen but omit internal mongoose props
+    const p = {
+      _id:        property._id,
+      tenantId:   property.tenantId,
+      name:       property.name,
+      domain:     property.domain,
+      widgetId:   property.widgetId,
+      isActive:   property.isActive,
+      createdAt:  property.createdAt,
+      updatedAt:  property.updatedAt,
+      settings:   property.settings,
+    };
+    return success(res, { property: p });
   } catch (err) {
     console.error("getProperty error:", err);
     return error(res);
