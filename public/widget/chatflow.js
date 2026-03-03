@@ -420,13 +420,36 @@
       var name = fileInput.files[0].name || "";
       form.append("content", name);
       attachBtn.disabled = true;
+      _appendSystemNote(dom, "Uploading: " + name);
       fetch(API_BASE + "/api/v1/upload", {
         method: "POST",
         headers: { "Authorization": "Bearer " + state.visitorToken },
         body: form,
       })
-      .then(function() { attachBtn.disabled = false; fileInput.value = ""; })
-      .catch(function() { attachBtn.disabled = false; fileInput.value = ""; });
+      .then(function(r) { return r.json().then(function(j){ return {status:r.status, body:j}; }); })
+      .then(function(res) {
+        attachBtn.disabled = false; fileInput.value = "";
+        if (res.status >= 200 && res.status < 300 && res.body && res.body.status === "success") {
+          var msg = res.body.data && res.body.data.message ? res.body.data.message : null;
+          if (msg) {
+            try {
+              renderMessage(dom, msg, true);
+              _appendSystemNote(dom, "Upload success: " + (msg.type || "file"));
+            } catch (e) {
+              console.warn("[ChatFlow] render upload message error", e);
+            }
+          } else {
+            _appendSystemNote(dom, "Upload succeeded");
+          }
+        } else {
+          var m = (res.body && res.body.message) ? res.body.message : "Upload failed";
+          _appendSystemNote(dom, "Upload error: " + m);
+        }
+      })
+      .catch(function(err) {
+        attachBtn.disabled = false; fileInput.value = "";
+        _appendSystemNote(dom, "Upload error: " + (err && err.message ? err.message : "network"));
+      });
     });
 
     return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
@@ -539,6 +562,15 @@
     if (scroll !== false) {
       dom.messages.scrollTop = dom.messages.scrollHeight;
     }
+  }
+
+  function _appendSystemNote(dom, text) {
+    var wrap = document.createElement("div");
+    wrap.className = "cf-msg-system";
+    wrap.style.cssText = "margin:6px 0; text-align:center; font-size:11px; color:#64748b;";
+    wrap.textContent = text;
+    dom.messages.appendChild(wrap);
+    dom.messages.scrollTop = dom.messages.scrollHeight;
   }
 
   function _escapeHtml(str) {
