@@ -675,10 +675,10 @@
   // ── Fetch conversation history via REST ─────────────────────────────────────
   function fetchHistory(dom, conversationId) {
     showLoading(dom, true);
-    // Always fetch the full recent history on page load — never use since= here.
-    // since= is only for reconnect catch-up (_syncMessages) mid-session.
-    // Using since= on page load would skip all messages older than the last
-    // session's final message, showing an empty panel even though history exists.
+    // Always fetch full history on page load — never use since= here.
+    // Reset lastMsgTs in memory so any _syncMessages calls that fire
+    // concurrently don't use a stale cursor and skip messages.
+    state.lastMsgTs = null;
     var url = API_BASE + "/api/v1/widget/conversations/" + conversationId + "/messages?limit=50";
     fetch(url, {
       headers: { "Authorization": "Bearer " + state.visitorToken },
