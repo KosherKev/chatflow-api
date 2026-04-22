@@ -128,7 +128,7 @@ const sendTenantWelcome = (tenantEmail, tenantName) =>
  * 2. Agent invite email — sent when an owner invites a new agent
  */
 const sendAgentInvite = (agentEmail, agentName, tenantName, inviteToken) => {
-  const acceptUrl = `${APP_URL}/api/agent/accept-invite?token=${inviteToken}`;
+  const acceptUrl = `chatflow://accept-invite?token=${inviteToken}`;
   return send({
     to:      agentEmail,
     subject: `You're invited to join ${tenantName} on ${APP_NAME}`,
@@ -137,9 +137,9 @@ const sendAgentInvite = (agentEmail, agentName, tenantName, inviteToken) => {
       `
       <h2>Hi ${agentName},</h2>
       <p><strong>${tenantName}</strong> has invited you to join their team on ${APP_NAME} as a support agent.</p>
-      <p>Click below to accept the invitation and set your password. This link expires in <strong>24 hours</strong>.</p>
+      <p>Tap the button below on your mobile device to accept the invitation and set your password. This link expires in <strong>24 hours</strong>.</p>
       <a class="btn" href="${acceptUrl}">Accept Invitation</a>
-      <p>Or paste this link in your browser:</p>
+      <p>Or copy this link and open it on your device:</p>
       <p style="word-break:break-all;font-size:13px;color:#6366f1;">${acceptUrl}</p>
       <hr class="divider"/>
       <p style="font-size:13px;color:#97a0af;">
@@ -183,7 +183,7 @@ const sendPasswordReset = (email, name, resetToken) => {
  *    (Only fires when no agent is online — avoids spamming active dashboards)
  */
 const sendNewConversationNotification = (agentEmails, tenantName, subject, visitorMeta, conversationId) => {
-  const dashboardUrl = `${APP_URL}/dashboard/conversations/${conversationId}`;
+  const deepLink = `chatflow://conversations/${conversationId}`;
   const visitorLabel = visitorMeta?.email || visitorMeta?.name || "Anonymous visitor";
 
   return send({
@@ -204,7 +204,8 @@ const sendNewConversationNotification = (agentEmails, tenantName, subject, visit
           <td style="padding:8px 0;font-size:14px;">"${subject}"</td>
         </tr>
       </table>
-      <a class="btn" href="${dashboardUrl}">Open Conversation</a>
+      <a class="btn" href="${deepLink}">Open in ChatFlow App</a>
+      <p style="margin-top:12px;font-size:13px;color:#97a0af;">Tap this button on your mobile device to open the conversation directly in the app.</p>
       `
     ),
   });
