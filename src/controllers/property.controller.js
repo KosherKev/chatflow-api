@@ -28,14 +28,15 @@ const listProperties = async (req, res) => {
         position:                 p.settings?.position,
         domainRestrictionEnabled: p.settings?.domainRestrictionEnabled,
         offlineMessage:           p.settings?.offlineMessage,
-        autoResponse: {
-          enabled: p.settings?.autoResponse?.enabled,
-          message: p.settings?.autoResponse?.message,
-        },
-        operatingHours: {
-          enabled:  p.settings?.operatingHours?.enabled,
-          timezone: p.settings?.operatingHours?.timezone,
-        },
+        autoResponse: p.settings?.autoResponse?.enabled ? {
+          enabled: true,
+          message: p.settings.autoResponse.message,
+        } : null,
+        operatingHours: p.settings?.operatingHours?.enabled ? {
+          enabled:  true,
+          timezone: p.settings.operatingHours.timezone,
+          schedule: p.settings.operatingHours.schedule,
+        } : null,
       },
     }));
     return success(res, { properties: pruned, count: pruned.length });
