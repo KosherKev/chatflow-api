@@ -11,7 +11,7 @@ const listProperties = async (req, res) => {
   try {
     const tenantId = resolveTenantId(req);
     const properties = await Property.find({ tenantId, isActive: true })
-      .select("_id tenantId name domain widgetId isActive settings")
+      .select("_id tenantId name domain widgetId isActive settings createdAt updatedAt")
       .sort({ createdAt: -1 })
       .lean();
     // Prune settings to essential keys used by app/widget
@@ -22,6 +22,8 @@ const listProperties = async (req, res) => {
       domain:     p.domain,
       widgetId:   p.widgetId,
       isActive:   p.isActive,
+      createdAt:  p.createdAt,
+      updatedAt:  p.updatedAt,
       settings: {
         welcomeMessage:           p.settings?.welcomeMessage ?? "",
         color:                    p.settings?.color ?? "#6366f1",
