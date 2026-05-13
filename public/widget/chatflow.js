@@ -393,6 +393,10 @@
     ]);
     footer.appendChild(fileInput);
 
+    _updateOperatingHoursUI({
+      input: inputEl, send: sendBtn, statusDot: statusDot, statusText: statusText
+    });
+
     panel.appendChild(header);
     panel.appendChild(loadingEl);
     panel.appendChild(messagesEl);
@@ -464,6 +468,47 @@
     var ampm = h >= 12 ? "pm" : "am";
     h = h % 12 || 12;
     return h + ":" + (m < 10 ? "0" + m : m) + " " + ampm;
+  }
+
+  function _isWithinOperatingHours(oh) {
+    if (!oh || !oh.enabled) return true;
+    try {
+      var now = new Date();
+      var formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: oh.timezone || "UTC",
+        weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: false
+      });
+      var parts = formatter.formatToParts(now);
+      var day = "", h = 0, m = 0;
+      parts.forEach(function(p) {
+        if (p.type === 'weekday') day = p.value.toLowerCase();
+        if (p.type === 'hour') h = parseInt(p.value, 10);
+        if (p.type === 'minute') m = parseInt(p.value, 10);
+      });
+      var sched = oh.schedule && oh.schedule[day];
+      if (!sched || !sched.enabled) return false;
+      if (!sched.open || !sched.close) return true;
+      var nowM = (h * 60) + m;
+      var o = sched.open.split(":"), c = sched.close.split(":");
+      return nowM >= (parseInt(o[0],10)*60 + parseInt(o[1],10)) && 
+             nowM <= (parseInt(c[0],10)*60 + parseInt(c[1],10));
+    } catch (e) { return true; }
+  }
+
+  function _updateOperatingHoursUI(dom) {
+    if (!state.config || !state.config.settings) return;
+    var oh = state.config.settings.operatingHours;
+    var open = _isWithinOperatingHours(oh);
+    if (!open) {
+      dom.input.disabled = true;
+      dom.send.disabled = true;
+      dom.input.placeholder = state.config.settings.offlineMessage || "We're currently offline.";
+      dom.statusDot.className = "cf-offline";
+    } else if (dom.input.placeholder !== "Conversation closed") {
+      dom.input.disabled = false;
+      dom.send.disabled = false;
+      dom.input.placeholder = "Type a message…";
+    }
   }
 
   // Returns "YYYY-MM-DDTHH:MM" — used to group messages by minute
@@ -653,6 +698,7 @@
     state.open = true;
     dom.panel.classList.add("cf-visible");
     dom.bubble.classList.add("cf-open");
+    _updateOperatingHoursUI(dom);
     updateBadge(dom, 0);
     setTimeout(function() { dom.input.focus(); }, 250);
     // Mark as read
@@ -968,6 +1014,7 @@
               : (state.config && state.config.settings && state.config.settings.offlineMessage
                   ? state.config.settings.offlineMessage
                   : "We'll reply soon");
+            _updateOperatingHoursUI(dom);
           }
         })
         .catch(function() { /* keep last known state on error */ });

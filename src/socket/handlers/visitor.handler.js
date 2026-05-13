@@ -7,6 +7,7 @@ const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
+const { isWithinOperatingHours } = require("../../utils/operatingHours");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -76,6 +77,7 @@ const visitorHandler = (io, socket) => {
         });
       }
 
+      let isNewConvo = false;
       // Create a new conversation if none exists or provided one is closed
       if (!convo) {
         convo = await Conversation.create({
@@ -86,6 +88,7 @@ const visitorHandler = (io, socket) => {
           subject: content.substring(0, 100), // first message = subject
           unreadByAgent: 1,
         });
+        isNewConvo = true;
 
         // Join the new conversation room
         socket.join(conversationRoom(convo._id.toString()));
@@ -239,35 +242,38 @@ const visitorHandler = (io, socket) => {
         }
       }
 
-      if (!onlineAgent && property.settings.autoResponse?.enabled) {
-        const autoMsg = await Message.create({
-          conversationId: convo._id,
-          tenantId: property.tenantId,
-          senderId: "system",
-          senderType: "agent",
-          type: "text",
-          content: property.settings.autoResponse.message,
-          isRead: false,
-        });
-
-        await Conversation.findByIdAndUpdate(convo._id, {
-          $inc: { unreadByVisitor: 1 },
-        });
-
-        io.to(conversationRoom(convo._id.toString())).emit("message:new", {
-          message: {
-            _id: autoMsg._id,
+      if (isNewConvo && !onlineAgent && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
+        // Only fire auto-response if within operating hours
+        if (isWithinOperatingHours(property.settings.operatingHours)) {
+          const autoMsg = await Message.create({
             conversationId: convo._id,
+            tenantId: property.tenantId,
             senderId: "system",
             senderType: "agent",
             type: "text",
-            content: autoMsg.content,
+            content: property.settings.autoResponse.message,
             isRead: false,
-            createdAt: autoMsg.createdAt,
-          },
-          conversationId: convo._id,
-          isAutoResponse: true,
-        });
+          });
+
+          await Conversation.findByIdAndUpdate(convo._id, {
+            $inc: { unreadByVisitor: 1 },
+          });
+
+          io.to(conversationRoom(convo._id.toString())).emit("message:new", {
+            message: {
+              _id: autoMsg._id,
+              conversationId: convo._id,
+              senderId: "system",
+              senderType: "agent",
+              type: "text",
+              content: autoMsg.content,
+              isRead: false,
+              createdAt: autoMsg.createdAt,
+            },
+            conversationId: convo._id,
+            isAutoResponse: true,
+          });
+        }
       }
     } catch (err) {
       console.error("visitor:message error", err.message);
