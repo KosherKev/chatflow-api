@@ -23,11 +23,12 @@ const listProperties = async (req, res) => {
       widgetId:   p.widgetId,
       isActive:   p.isActive,
       settings: {
-        welcomeMessage:           p.settings?.welcomeMessage,
-        color:                    p.settings?.color,
-        position:                 p.settings?.position,
-        domainRestrictionEnabled: p.settings?.domainRestrictionEnabled,
-        offlineMessage:           p.settings?.offlineMessage,
+        welcomeMessage:           p.settings?.welcomeMessage ?? "",
+        color:                    p.settings?.color ?? "#6366f1",
+        position:                 p.settings?.position ?? "bottom-right",
+        domainRestrictionEnabled: p.settings?.domainRestrictionEnabled ?? false,
+        offlineMessage:           p.settings?.offlineMessage ?? "",
+        showBranding:             p.settings?.showBranding ?? true,
         autoResponse: p.settings?.autoResponse?.enabled ? {
           enabled: true,
           message: p.settings.autoResponse.message,
