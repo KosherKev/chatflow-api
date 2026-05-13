@@ -53,9 +53,9 @@
     open:           false,
     ready:          false,       // widget config loaded
     connected:      false,       // socket connected
-    visitorId:      lsGet(LS_VISITOR_ID),
-    visitorToken:   lsGet(LS_VISITOR_TOKEN),
-    conversationId: lsGet(LS_CONV_ID),
+    visitorId:      cfg.visitorId    || lsGet(LS_VISITOR_ID),
+    visitorToken:   cfg.visitorToken || lsGet(LS_VISITOR_TOKEN),
+    conversationId: cfg.conversationId || lsGet(LS_CONV_ID),
     lastMsgTs:      lsGet(LS_LAST_MSG_TS),
     agentTyping:    false,
     agentTypingTimer: null,
@@ -1078,6 +1078,9 @@
       visitorId: state.visitorId || undefined,
       currentPage: window.location.href,
       browser: navigator.userAgent,
+      name: cfg.visitor ? cfg.visitor.name : undefined,
+      email: cfg.visitor ? cfg.visitor.email : undefined,
+      metadata: cfg.visitor ? cfg.visitor.metadata : undefined,
     };
 
     fetch(API_BASE + "/api/v1/widget/visitor", {
