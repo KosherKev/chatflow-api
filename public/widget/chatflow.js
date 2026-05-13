@@ -938,6 +938,18 @@
       }, 4000);
     });
 
+    socket.on("agent:status_change", function(data) {
+      var online = !!data.isOnline;
+      dom.statusDot.className = online ? "" : "cf-offline";
+      dom.statusText.textContent = online
+        ? "Online — ready to chat"
+        : (state.config &&
+          state.config.settings &&
+          state.config.settings.offlineMessage
+            ? state.config.settings.offlineMessage
+            : "We'll reply soon");
+    });
+
     // ── Agent online / offline (real-time presence) ───────────────────────────
     // The server emits agent:online / agent:offline to the tenant room only.
     // Visitor sockets join the conversation room, not the tenant room, so these
@@ -960,7 +972,7 @@
         })
         .catch(function() { /* keep last known state on error */ });
     }
-    setInterval(_pollOnlineStatus, 30000);
+    setInterval(_pollOnlineStatus, 10000);
 
     // ── Background message sync while panel is open ────────────────────────────
     // Guards against missed socket events during brief network hiccups.

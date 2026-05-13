@@ -2,9 +2,10 @@ const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const Agent = require("../models/Agent");
 const Tenant = require("../models/Tenant");
+const Conversation = require("../models/Conversation");
 const visitorHandler = require("./handlers/visitor.handler");
 const agentHandler = require("./handlers/agent.handler");
-const { tenantRoom } = require("./rooms");
+const { tenantRoom, conversationRoom } = require("./rooms");
 
 // Singleton so controllers can emit socket events without circular deps
 let _io = null;
@@ -119,6 +120,25 @@ const initSocket = (httpServer) => {
             tenantId: socket.tenantId,
             lastSeen: new Date(),
           });
+
+          // Part A: Broadcast to all open/pending conversation rooms for this tenant (visitor side)
+          Conversation.find({
+            tenantId: socket.tenantId,
+            status: { $in: ["pending", "open"] },
+          })
+            .select("_id")
+            .lean()
+            .then((convos) => {
+              convos.forEach((convo) => {
+                io.to(conversationRoom(convo._id.toString())).emit(
+                  "agent:status_change",
+                  { isOnline: false }
+                );
+              });
+            })
+            .catch((err) =>
+              console.error("Disconnect status_change broadcast error:", err)
+            );
         } catch (err) {
           console.error("Disconnect handler error:", err.message);
         }

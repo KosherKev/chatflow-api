@@ -43,6 +43,26 @@ const agentHandler = (io, socket) => {
         agentId: socket.agentId,
         tenantId: socket.tenantId,
       });
+
+      // Part A: Broadcast to all open/pending conversation rooms for this tenant (visitor side)
+      // We don't await this as it's a fire-and-forget notification
+      Conversation.find({
+        tenantId: socket.tenantId,
+        status: { $in: ["pending", "open"] },
+      })
+        .select("_id")
+        .lean()
+        .then((convos) => {
+          convos.forEach((convo) => {
+            io.to(conversationRoom(convo._id.toString())).emit(
+              "agent:status_change",
+              { isOnline: true }
+            );
+          });
+        })
+        .catch((err) =>
+          console.error("agent:join status_change broadcast error", err)
+        );
     } catch (err) {
       console.error("agent:join error", err.message);
     }
