@@ -121,6 +121,8 @@ const updateProperty = async (req, res) => {
       if (settings.position !== undefined) property.settings.position = settings.position;
       if (settings.offlineMessage !== undefined)
         property.settings.offlineMessage = settings.offlineMessage;
+      if (settings.showBranding !== undefined)
+        property.settings.showBranding = settings.showBranding;
 
       // Pro-only settings
       if (plan === "pro") {

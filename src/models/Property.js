@@ -74,6 +74,10 @@ const propertySchema = new mongoose.Schema(
           default: "Thanks for reaching out! An agent will be with you shortly.",
         },
       },
+      showBranding: {
+        type: Boolean,
+        default: true,
+      },
     },
     isActive: {
       type: Boolean,
