@@ -604,7 +604,9 @@ List all agents for the tenant. Restricted to `owner` and `admin` roles.
 ---
 
 ### `POST /api/v1/agents/invite`
-Invite a new agent by email. Creates a `pending` agent record and returns an invite token.
+Invite a new agent by email. Creates a `pending` agent record and emails an invite link
+containing the invite token (the token is not returned in the API response body — it is
+delivered exclusively via email).
 Enforces free plan limit of 3 agents total (including owner).
 
 > **Phase 8 note:** In production this will send an email with the invite link. In development the token is logged to the console.
@@ -641,8 +643,7 @@ Enforces free plan limit of 3 agents total (including owner).
       "lastSeen": null,
       "createdAt": "2026-02-25T17:54:16.285Z",
       "updatedAt": "2026-02-25T17:54:16.285Z"
-    },
-    "inviteToken": "<jwt_invite_token>"
+    }
   }
 }
 ```
