@@ -239,8 +239,6 @@ const forgotPassword = async (req, res) => {
     // TODO (Phase 8): Send reset email via email service
     // await emailService.sendPasswordReset(user.email, resetToken);
 
-    console.log(`[DEV] Password reset token for ${email}: ${resetToken}`);
-
     // Fire-and-forget — don't reveal whether email was sent (anti-enumeration)
     emailService.sendPasswordReset(user.email, user.name || user.email, resetToken);
 

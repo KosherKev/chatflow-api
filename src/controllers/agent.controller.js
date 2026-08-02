@@ -91,7 +91,6 @@ const inviteAgent = async (req, res) => {
 
     // TODO (Phase 8): send invite email
     // await emailService.sendAgentInvite(email, name, inviteToken)
-    console.log(`[DEV] Invite token for ${email}: ${inviteToken}`);
 
     // Resolve tenant name for the email
     const tenant = await Tenant.findById(tenantId).select("name");
