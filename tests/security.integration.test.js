@@ -121,7 +121,9 @@ test("forgot-password: token is generated & persisted, and never logged to conso
   assert.equal(leaked, false, "the reset token must never appear in console.log output");
 });
 
-test("accept-invite: invite token is delivered via the API response, and never logged to console", async () => {
+test("invite: response body never contains the raw invite token (production audit finding #33); token still delivered via email and never logged to console", async () => {
+  const emailService = require("../src/services/email.service");
+
   const ownerEmail = `owner2-${Date.now()}@example.test`;
   const registerRes = await request(app)
     .post("/api/v1/auth/register")
@@ -129,6 +131,16 @@ test("accept-invite: invite token is delivered via the API response, and never l
   const { accessToken } = registerRes.body.data;
 
   const agentEmail = `agent-${Date.now()}@example.test`;
+
+  // Intercept emailService.sendAgentInvite to capture the real token exactly
+  // as it's handed to the email channel — this is the ONLY place the token
+  // should be observable from outside the controller now.
+  const originalSendAgentInvite = emailService.sendAgentInvite;
+  let capturedArgs = null;
+  emailService.sendAgentInvite = (...args) => {
+    capturedArgs = args;
+    return originalSendAgentInvite(...args);
+  };
 
   const logs = [];
   const originalLog = console.log;
@@ -143,18 +155,56 @@ test("accept-invite: invite token is delivered via the API response, and never l
     .send({ name: "New Agent", email: agentEmail });
 
   console.log = originalLog;
+  emailService.sendAgentInvite = originalSendAgentInvite;
 
   assert.equal(inviteRes.status, 201);
-  const { inviteToken } = inviteRes.body.data;
-  assert.ok(inviteToken, "invite token must still be delivered via the API response");
 
-  const leaked = logs.some((line) => line.includes(inviteToken));
+  // The email channel must still have received a real token.
+  assert.ok(capturedArgs, "emailService.sendAgentInvite must still be called");
+  const emailedToken = capturedArgs[3];
+  assert.ok(emailedToken, "a real invite token must still be generated and passed to the email service");
+
+  // Cross-check against the persisted record too.
+  const Agent = require("../src/models/Agent");
+  const persistedAgent = await Agent.findOne({ email: agentEmail }).select("+inviteToken");
+  assert.ok(persistedAgent, "agent record should be persisted");
+  assert.equal(persistedAgent.inviteToken, emailedToken, "persisted inviteToken should match what was emailed");
+
+  // ── The actual regression check: walk the ENTIRE response body and make
+  // sure the real token — or anything JWT-shaped — never appears anywhere. ──
+  const bodyString = JSON.stringify(inviteRes.body);
+  assert.ok(
+    !bodyString.includes(emailedToken),
+    "the response body must never contain the raw invite token"
+  );
+
+  const jwtShapePattern = /[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
+  const containsJwtShapedString = (value) => {
+    if (typeof value === "string") return jwtShapePattern.test(value);
+    if (Array.isArray(value)) return value.some(containsJwtShapedString);
+    if (value && typeof value === "object") {
+      return Object.values(value).some(containsJwtShapedString);
+    }
+    return false;
+  };
+  assert.equal(
+    containsJwtShapedString(inviteRes.body.data),
+    false,
+    "response data must not contain any JWT-shaped string (regression guard for finding #33)"
+  );
+  assert.ok(
+    !("inviteToken" in (inviteRes.body.data || {})),
+    "response data must not have an inviteToken field at all"
+  );
+
+  const leaked = logs.some((line) => line.includes(emailedToken));
   assert.equal(leaked, false, "the invite token must never appear in console.log output");
 
-  // Full accept-invite flow, end-to-end, using the delivered token
+  // Full accept-invite flow, end-to-end, using the token captured from the
+  // email channel (NOT from the HTTP response — that's exactly what's now removed).
   const acceptRes = await request(app)
     .post("/api/v1/agents/accept-invite")
-    .send({ token: inviteToken, password: "newagentpass1" });
+    .send({ token: emailedToken, password: "newagentpass1" });
 
   assert.equal(acceptRes.status, 200);
   assert.equal(acceptRes.body.data.agent.status, "active");
