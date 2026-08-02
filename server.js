@@ -1,12 +1,13 @@
 require("dotenv").config();
 const http = require("http");
 const express = require("express");
-const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
 const connectDB = require("./src/config/db");
 const initSocket = require("./src/socket/index");
 const path = require("path");
+const { restrictedCors, openCors } = require("./src/config/cors");
+const { generalLimiter } = require("./src/middleware/rateLimiter");
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -14,12 +15,28 @@ const httpServer = http.createServer(app);
 // ─── Connect Database ─────────────────────────────────────────────────────────
 connectDB();
 
+// ─── Trust Proxy ──────────────────────────────────────────────────────────────
+// Render.com terminates TLS/HTTP at its own edge and forwards to this app over
+// a single network hop, setting X-Forwarded-For. Trusting exactly 1 hop lets
+// express (and express-rate-limit's per-IP keying) resolve the real client IP
+// instead of always seeing Render's proxy IP, which would otherwise collapse
+// every visitor into one shared rate-limit bucket. Configurable via
+// TRUST_PROXY for other deploy targets (true/false/loopback/<hop count>/CIDR),
+// mirroring the parsing convention used in Texify's src/config/index.js.
+const resolveTrustProxy = () => {
+  const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
+  if (!raw) return 1; // default: trust exactly one hop (Render.com's edge proxy)
+  if (["true", "yes"].includes(raw)) return true;
+  if (["false", "no"].includes(raw)) return false;
+  if (raw === "loopback") return "loopback";
+  const num = Number(raw);
+  if (!Number.isNaN(num)) return num;
+  return process.env.TRUST_PROXY; // custom CIDR/IP string
+};
+app.set("trust proxy", resolveTrustProxy());
+
 // ─── Middleware ───────────────────────────────────────────────────────────────
 app.use(helmet());
-app.use(cors({
-  origin: process.env.CLIENT_URL || "*",
-  credentials: true,
-}));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
@@ -49,14 +66,26 @@ app.get("/health", (req, res) => {
 });
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
-app.use("/api/v1/auth", require("./src/routes/auth.routes"));
-app.use("/api/v1/tenant", require("./src/routes/tenant.routes"));
-app.use("/api/v1/properties", require("./src/routes/property.routes"));
-app.use("/api/v1/agents", require("./src/routes/agent.routes"));
-app.use("/api/v1/widget", require("./src/routes/widget.routes"));
-app.use("/api/v1/conversations", require("./src/routes/conversation.routes"));
-app.use("/api/v1/messages", require("./src/routes/message.routes"));
-app.use("/api/v1/upload", require("./src/routes/upload.routes"));
+// CORS policy per mount:
+//   restrictedCors — real allowlist (CLIENT_URL). Auth, tenant, agents,
+//     conversations, messages, properties: not meant to be called from
+//     arbitrary customer domains.
+//   openCors — any origin, no credentials. Widget + upload: must work from
+//     any customer domain by design (embeddable-anywhere is the product's
+//     core value prop), and both are Bearer-token authenticated so an open
+//     origin doesn't expose any ambient/cookie-based credential. Upload is
+//     included because the widget snippet calls POST /api/v1/upload directly,
+//     cross-origin, from the visitor's browser (verified in public/widget/chatflow.js).
+// generalLimiter is mounted on every router; authLimiter is additionally
+// layered onto the 5 specific auth-adjacent routes inside their own route files.
+app.use("/api/v1/auth", restrictedCors, generalLimiter, require("./src/routes/auth.routes"));
+app.use("/api/v1/tenant", restrictedCors, generalLimiter, require("./src/routes/tenant.routes"));
+app.use("/api/v1/properties", restrictedCors, generalLimiter, require("./src/routes/property.routes"));
+app.use("/api/v1/agents", restrictedCors, generalLimiter, require("./src/routes/agent.routes"));
+app.use("/api/v1/widget", openCors, generalLimiter, require("./src/routes/widget.routes"));
+app.use("/api/v1/conversations", restrictedCors, generalLimiter, require("./src/routes/conversation.routes"));
+app.use("/api/v1/messages", restrictedCors, generalLimiter, require("./src/routes/message.routes"));
+app.use("/api/v1/upload", openCors, generalLimiter, require("./src/routes/upload.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {

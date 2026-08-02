@@ -4,6 +4,7 @@ const { body } = require("express-validator");
 const agentController = require("../controllers/agent.controller");
 const { protect, restrictTo } = require("../middleware/auth.middleware");
 const { checkAgentLimit } = require("../middleware/plan.middleware");
+const { authLimiter } = require("../middleware/rateLimiter");
 
 // ─── Public route (no auth needed) ───────────────────────────────────────────
 
@@ -11,6 +12,7 @@ const { checkAgentLimit } = require("../middleware/plan.middleware");
 // Called by invited agent to set their password and activate account
 router.post(
   "/accept-invite",
+  authLimiter,
   [
     body("token").notEmpty().withMessage("Invite token is required"),
     body("password")

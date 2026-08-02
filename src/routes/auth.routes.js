@@ -3,6 +3,7 @@ const router = express.Router();
 const { body } = require("express-validator");
 const authController = require("../controllers/auth.controller");
 const { protect } = require("../middleware/auth.middleware");
+const { authLimiter } = require("../middleware/rateLimiter");
 
 // ─── Validation Rules ─────────────────────────────────────────────────────────
 
@@ -33,10 +34,10 @@ const resetPasswordValidation = [
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
 // POST /api/v1/auth/register
-router.post("/register", registerValidation, authController.register);
+router.post("/register", authLimiter, registerValidation, authController.register);
 
 // POST /api/v1/auth/login
-router.post("/login", loginValidation, authController.login);
+router.post("/login", authLimiter, loginValidation, authController.login);
 
 // POST /api/v1/auth/refresh
 router.post("/refresh", authController.refresh);
@@ -45,9 +46,9 @@ router.post("/refresh", authController.refresh);
 router.post("/logout", protect, authController.logout);
 
 // POST /api/v1/auth/forgot-password
-router.post("/forgot-password", forgotPasswordValidation, authController.forgotPassword);
+router.post("/forgot-password", authLimiter, forgotPasswordValidation, authController.forgotPassword);
 
 // POST /api/v1/auth/reset-password
-router.post("/reset-password", resetPasswordValidation, authController.resetPassword);
+router.post("/reset-password", authLimiter, resetPasswordValidation, authController.resetPassword);
 
 module.exports = router;
