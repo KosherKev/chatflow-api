@@ -105,13 +105,19 @@ const sendMessage = async (req, res) => {
         conversationId: conversationId.toString(),
       };
 
-      // Emit to conversation room (visitor widget + any other agents viewing this chat)
-      io.to(conversationRoom(conversationId.toString())).emit("message:new", socketPayload);
-
-      // Also emit to tenant room so the agent dashboard unread count updates
+      // Emit to conversation room (visitor widget + any agent viewing this chat) and,
+      // for visitor-sent messages, also to the tenant room (dashboard unread counts).
+      // A single chained emit — not two separate .emit() calls — so an agent socket
+      // joined to both rooms (has this conversation open) receives the event exactly
+      // once instead of twice. See AUDIT_2026-09-21.md F-01.
+      // NOTE: io.to()/.to() returns a NEW BroadcastOperator each call (immutable
+      // builder) — it must be reassigned, not just called, or the extra .to() is a
+      // no-op and the event silently only reaches the first room.
+      let emitter = io.to(conversationRoom(conversationId.toString()));
       if (senderType === "visitor") {
-        io.to(tenantRoom(tenantId.toString())).emit("message:new", socketPayload);
+        emitter = emitter.to(tenantRoom(tenantId.toString()));
       }
+      emitter.emit("message:new", socketPayload);
     }
 
     return success(res, { message }, "Message sent", 201);

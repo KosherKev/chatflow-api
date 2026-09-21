@@ -223,17 +223,38 @@ const getMessages = async (req, res) => {
     const query = { conversationId };
     if (since) query.createdAt = { $gt: new Date(since) };
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const limitNum = parseInt(limit);
+    const pageNum = parseInt(page);
 
-    const [rawMessages, total] = await Promise.all([
-      Message.find(query)
-        .select("_id conversationId tenantId senderId senderType type content attachments isRead readAt createdAt updatedAt")
-        .sort({ createdAt: 1 })
-        .skip(skip)
-        .limit(parseInt(limit))
-        .lean(),
-      Message.countDocuments({ conversationId }),
-    ]);
+    const total = await Message.countDocuments({ conversationId });
+
+    // Messages are always returned oldest-first (ascending) for direct
+    // chronological rendering by both clients. But "page 1" must mean the
+    // MOST RECENT `limit` messages, with higher page numbers walking further
+    // into the past — not the other way around. With an ascending sort that
+    // means `skip` has to be counted back from the end of the conversation,
+    // not from the start. The naive `skip = (page-1)*limit` used to return the
+    // OLDEST slice on page 1, inverting "most recent" and "load more" for any
+    // conversation with more than one page of messages. See
+    // AUDIT_2026-09-21.md F-02. (When `since` is set this is a delta/catch-up
+    // fetch, not a "most recent page" request, so it keeps simple forward
+    // paging — there's no recency ambiguity once you already have a cursor.)
+    let skip, take;
+    if (since) {
+      skip = (pageNum - 1) * limitNum;
+      take = limitNum;
+    } else {
+      const end = Math.max(0, total - (pageNum - 1) * limitNum);
+      skip = Math.max(0, end - limitNum);
+      take = Math.max(0, end - skip);
+    }
+
+    const rawMessages = await Message.find(query)
+      .select("_id conversationId tenantId senderId senderType type content attachments isRead readAt createdAt updatedAt")
+      .sort({ createdAt: 1 })
+      .skip(skip)
+      .limit(take)
+      .lean();
 
     // Prune attachment fields (omit publicId/internal metadata)
     const messages = rawMessages.map((m) => {
@@ -258,10 +279,10 @@ const getMessages = async (req, res) => {
     return success(res, {
       messages,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: pageNum,
+        limit: limitNum,
         total,
-        totalPages: Math.ceil(total / parseInt(limit)),
+        totalPages: Math.ceil(total / limitNum),
       },
     });
   } catch (err) {

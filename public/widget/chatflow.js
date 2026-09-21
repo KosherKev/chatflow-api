@@ -1000,9 +1000,20 @@
     // The server emits agent:online / agent:offline to the tenant room only.
     // Visitor sockets join the conversation room, not the tenant room, so these
     // events never reach the widget directly. We solve this with a lightweight
-    // 30-second polling interval on the init endpoint so the header status
-    // stays accurate without requiring a full page refresh.
+    // polling interval on the init endpoint so the header status stays accurate
+    // without requiring a full page refresh.
+    //
+    // Interval sizing: this is presence UI, not message delivery (the socket +
+    // _syncMessages cover that), so it doesn't need to be tight. Polling every
+    // 10s from every open tab — even ones just sitting idle in the background —
+    // plus the message-sync interval below meant a single visitor could burn
+    // 12-24 requests/min against the API's shared per-IP rate limit before any
+    // real chat activity happened at all; two or three visitors behind the same
+    // NAT'd/office-wifi IP could exhaust the budget purely from polling and get
+    // everyone on that IP 429'd. Slowed to 30s and skipped entirely while the
+    // tab is backgrounded (document.hidden) — see AUDIT_2026-09-21.md F-03.
     function _pollOnlineStatus() {
+      if (document.hidden) return;
       fetch(API_BASE + "/api/v1/widget/init/" + WIDGET_ID)
         .then(function(r) { return r.json(); })
         .then(function(data) {
@@ -1019,12 +1030,18 @@
         })
         .catch(function() { /* keep last known state on error */ });
     }
-    setInterval(_pollOnlineStatus, 10000);
+    setInterval(_pollOnlineStatus, 30000);
+    // Poll immediately on return to the tab instead of waiting up to 30s, since
+    // presence may well have changed while backgrounded.
+    document.addEventListener("visibilitychange", function() {
+      if (!document.hidden) _pollOnlineStatus();
+    });
 
     // ── Background message sync while panel is open ────────────────────────────
-    // Guards against missed socket events during brief network hiccups.
+    // Guards against missed socket events during brief network hiccups. Same
+    // rate-limit-budget reasoning as above — skip while the tab is hidden.
     setInterval(function() {
-      if (state.open && state.conversationId) {
+      if (state.open && state.conversationId && !document.hidden) {
         _syncMessages(dom);
       }
     }, 10000);

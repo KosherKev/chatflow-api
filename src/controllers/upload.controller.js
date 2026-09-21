@@ -134,8 +134,12 @@ const uploadAttachment = async (req, res) => {
           },
           conversationId: conversationId.toString(),
         };
-        io.to(conversationRoom(conversationId.toString())).emit("message:new", socketPayload);
-        io.to(tenantRoom(tenantId.toString())).emit("message:new", socketPayload);
+        // Single chained emit, not two separate .emit() calls — an agent socket
+        // joined to both rooms (has this conversation open) would otherwise
+        // receive the event twice. See AUDIT_2026-09-21.md F-01.
+        io.to(conversationRoom(conversationId.toString()))
+          .to(tenantRoom(tenantId.toString()))
+          .emit("message:new", socketPayload);
       }
     } catch (e) {
       console.warn("uploadAttachment socket emit failed:", e.message);

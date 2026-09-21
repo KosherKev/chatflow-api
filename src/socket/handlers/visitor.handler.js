@@ -161,40 +161,33 @@ const visitorHandler = (io, socket) => {
         content: content.trim(),
       });
 
-      // Broadcast message to all in the conversation room (visitor + agent)
-      io.to(conversationRoom(convo._id.toString())).emit("message:new", {
-        message: {
-          _id: message._id,
+      // Broadcast message to the conversation room (visitor + any agent with this
+      // conversation open) AND the tenant room (dashboard list/unread counts) in a
+      // SINGLE emit call. Socket.IO dedupes recipients within one multi-room emit,
+      // so an agent socket joined to both rooms (every agent who has this specific
+      // conversation open — agent:join puts them in the tenant room, and
+      // agent:join_conversation additionally puts them in the conversation room)
+      // still receives the event exactly once. Two separate .emit() calls here
+      // previously double-delivered message:new to any such agent — see
+      // AUDIT_2026-09-21.md F-01.
+      io.to(conversationRoom(convo._id.toString()))
+        .to(tenantRoom(property.tenantId.toString()))
+        .emit("message:new", {
+          message: {
+            _id: message._id,
+            conversationId: convo._id,
+            tenantId: property.tenantId,
+            senderId: visitor.visitorId,
+            senderType: "visitor",
+            type: "text",
+            content: message.content,
+            attachments: [],
+            isRead: false,
+            createdAt: message.createdAt,
+            updatedAt: message.createdAt,
+          },
           conversationId: convo._id,
-          tenantId: property.tenantId,
-          senderId: visitor.visitorId,
-          senderType: "visitor",
-          type: "text",
-          content: message.content,
-          attachments: [],
-          isRead: false,
-          createdAt: message.createdAt,
-          updatedAt: message.createdAt,
-        },
-        conversationId: convo._id,
-      });
-
-      // Also push to tenant room so agents see it in real time on dashboard
-      io.to(tenantRoom(property.tenantId.toString())).emit("message:new", {
-        message: {
-          _id: message._id,
-          conversationId: convo._id,
-          tenantId: property.tenantId,
-          senderId: visitor.visitorId,
-          senderType: "visitor",
-          type: "text",
-          content: message.content,
-          isRead: false,
-          createdAt: message.createdAt,
-          updatedAt: message.createdAt,
-        },
-        conversationId: convo._id,
-      });
+        });
 
       // Auto-response (pro feature) — if enabled and no agent is online
       const onlineAgent = await Agent.findOne({

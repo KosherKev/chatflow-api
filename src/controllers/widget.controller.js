@@ -200,13 +200,32 @@ const getConversationMessages = async (req, res) => {
     const query = { conversationId };
     if (since) query.createdAt = { $gt: new Date(since) };
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const limitNum = parseInt(limit);
+    const pageNum = parseInt(page);
+    const total = await Message.countDocuments({ conversationId });
+
+    // Page 1 must be the MOST RECENT `limit` messages (higher pages walk
+    // further into the past), but messages are always returned oldest-first
+    // for direct chronological rendering — so `skip` has to be counted back
+    // from the end, not the start. The naive `skip = (page-1)*limit` returned
+    // the OLDEST slice on page 1 instead, so a returning visitor with more
+    // than one page of history saw stale old messages, not their recent ones.
+    // See AUDIT_2026-09-21.md F-02. `since` (reconnect catch-up) keeps simple
+    // forward paging — a cursor fetch has no "most recent page" ambiguity.
+    let skip, take;
+    if (since) {
+      skip = (pageNum - 1) * limitNum;
+      take = limitNum;
+    } else {
+      const end = Math.max(0, total - (pageNum - 1) * limitNum);
+      skip = Math.max(0, end - limitNum);
+      take = Math.max(0, end - skip);
+    }
+
     const messages = await Message.find(query)
       .sort({ createdAt: 1 })
       .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await Message.countDocuments({ conversationId });
+      .limit(take);
 
     // Mark messages from agents as read since the visitor is viewing them
     await Message.updateMany(
@@ -219,10 +238,10 @@ const getConversationMessages = async (req, res) => {
     return success(res, {
       messages,
       pagination: {
-        page:       parseInt(page),
-        limit:      parseInt(limit),
+        page:       pageNum,
+        limit:      limitNum,
         total,
-        totalPages: Math.ceil(total / parseInt(limit)),
+        totalPages: Math.ceil(total / limitNum),
       },
     });
   } catch (err) {
