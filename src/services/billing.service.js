@@ -290,22 +290,35 @@ const handleOutcome = async (payment, { status, amount, currency }) => {
   return { applied: false, payment };
 };
 
-/** Ask Conduit for the current state and apply it (client fallback if a webhook is late). */
-const refreshPayment = async ({ tenantId, paymentId }) => {
-  const payment = await Payment.findOne({ _id: paymentId, tenantId });
-  if (!payment) throw new BillingError(404, "NOT_FOUND", "Payment not found");
-  if (!payment.conduitRef || !PENDING.includes(payment.status)) return payment;
+/**
+ * Ask Conduit for a payment's current state and apply it. NOTE: for Paystack
+ * MoMo, Conduit only finalizes a `processing` payment when Paystack's webhook
+ * reaches it or when this status endpoint is polled (which verifies with Paystack
+ * and then fires our webhook) — so polling is what makes payments complete when
+ * nothing else does. Verified live; see PROGRESS.md.
+ * Throws BillingError(502) when Conduit is unreachable.
+ */
+const pollPayment = async (payment) => {
   const { client } = await getConduit();
   let r;
   try {
     r = await client.payments.getStatus(payment.conduitRef);
-  } catch {
+  } catch (err) {
+    console.error(`billing: status poll failed for payment ${payment._id}: status=${err.status ?? "n/a"} message=${err.message}`);
     throw new BillingError(502, "PROVIDER_UNAVAILABLE", "Couldn't reach the payment provider. Please retry.", { retryable: true });
   }
-  return (await handleOutcome(payment, { status: r.status, amount: r.amount, currency: r.currency })).payment;
+  return handleOutcome(payment, { status: r.status, amount: r.amount, currency: r.currency });
+};
+
+/** Tenant-facing refresh (client fallback if a webhook is late). */
+const refreshPayment = async ({ tenantId, paymentId }) => {
+  const payment = await Payment.findOne({ _id: paymentId, tenantId });
+  if (!payment) throw new BillingError(404, "NOT_FOUND", "Payment not found");
+  if (!payment.conduitRef || !PENDING.includes(payment.status)) return payment;
+  return (await pollPayment(payment)).payment;
 };
 
 module.exports = {
   BillingError, addMonths, paymentView, getPlans, createCheckout, submitOtp,
-  applyPayment, handleOutcome, refreshPayment, PENDING,
+  applyPayment, handleOutcome, pollPayment, refreshPayment, PENDING, CLAIM_STALE_MS, INFLIGHT_MS,
 };

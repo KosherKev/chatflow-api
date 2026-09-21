@@ -270,7 +270,46 @@ const sendVisitorReport = (agentEmails, tenantName, message, visitorMeta, conver
   });
 };
 
+const fmtDate = (d) => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+/**
+ * Pro plan lifecycle notice (Phase 3.3). stage: "7d" | "1d" | "expired" | "downgraded".
+ * No amounts/prices here — the upgrade screen shows the real price list.
+ */
+const sendPlanNotice = (tenantEmail, tenantName, stage, { expiresAt, proEndsAt }) => {
+  const copy = {
+    "7d": {
+      subject: `Your ${APP_NAME} Pro plan expires in 7 days`,
+      body: `Your Pro plan expires on <strong>${fmtDate(expiresAt)}</strong>. Renew before then to keep attachments, operating hours, auto-response, widget customization and agent scoping without interruption.`,
+    },
+    "1d": {
+      subject: `Your ${APP_NAME} Pro plan expires tomorrow`,
+      body: `Your Pro plan expires on <strong>${fmtDate(expiresAt)}</strong>. Renew now so nothing is interrupted.`,
+    },
+    expired: {
+      subject: `Your ${APP_NAME} Pro plan has expired`,
+      body: `Your Pro plan ended on <strong>${fmtDate(expiresAt)}</strong>. Pro features stay on for a short grace period until <strong>${fmtDate(proEndsAt)}</strong>. Renew before then to avoid losing them.`,
+    },
+    downgraded: {
+      subject: `Your ${APP_NAME} account is now on the Free plan`,
+      body: `Your Pro plan and its grace period have ended, so your account is now on the Free plan. Nothing has been deleted: your conversations, properties and agents are all still there, but Pro features are switched off and you can't add new properties or agents beyond the Free limits. Renew any time to switch Pro features back on.`,
+    },
+  }[stage];
+  if (!copy) return Promise.resolve({ ok: false, error: `unknown stage ${stage}` });
+  return send({
+    to: tenantEmail,
+    subject: copy.subject,
+    html: layout(copy.subject, `
+      <h2>${copy.subject}</h2>
+      <p>Hi ${tenantName || "there"},</p>
+      <p>${copy.body}</p>
+      <a class="btn" href="chatflow://upgrade">Open ${APP_NAME} to renew</a>
+    `),
+  });
+};
+
 module.exports = {
+  sendPlanNotice,
   sendTenantWelcome,
   sendAgentInvite,
   sendPasswordReset,

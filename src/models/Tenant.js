@@ -30,6 +30,13 @@ const tenantSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Expiry/renewal reminder bookkeeping (Phase 3.3). `reminderRank` is the
+    // highest notice already sent FOR the expiry in `reminderForExpiry`; when the
+    // plan is renewed the expiry changes, so the stages start over automatically.
+    billing: {
+      reminderRank: { type: Number, default: 0 },
+      reminderForExpiry: { type: Date, default: null },
+    },
     isActive: {
       type: Boolean,
       default: true,
