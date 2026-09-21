@@ -6,7 +6,7 @@
  * de-duplication — plus helpers to sign and deliver webhooks like Conduit does
  * (X-Conduit-Signature = hex HMAC-SHA256 of the raw body).
  *
- * Failure modes: setMode("normal" | "otp" | "reject" | "down").
+ * Failure modes: setMode("normal" | "otp" | "reject" | "providerError" | "down").
  */
 const http = require("node:http");
 const crypto = require("node:crypto");
@@ -42,6 +42,8 @@ const createFakeConduit = ({ apiKey, webhookSecret }) => {
 
       if (req.method === "POST" && (url.pathname === "/api/v1/payments/initiate" || url.pathname === "/api/v1/payments/checkout")) {
         if (mode === "reject") return send(res, 422, { error: "Invalid phone number" });
+        // What real Conduit returns when Paystack refuses the charge (observed live).
+        if (mode === "providerError") return send(res, 502, { error: "Payment provider error: Charge attempted", correlationId: "corr-fake-1" });
         if (idem && byIdempotency.has(idem)) return send(res, 200, byIdempotency.get(idem));
         const ref = `chatflow-20260921-${String(++seq).padStart(4, "0")}`;
         const isCharge = url.pathname.endsWith("/initiate");

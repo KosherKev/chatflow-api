@@ -149,16 +149,42 @@ const createCheckout = async ({ tenantId, agentId = null, term, method, phone, n
     await payment.save();
     return payment;
   } catch (err) {
-    if (await isConduitApiError(err) && err.status >= 400 && err.status < 500) {
-      payment.status = "failed";
-      payment.failureReason = String(err.message).slice(0, 300);
-      await payment.save();
-      throw new BillingError(422, "PAYMENT_REJECTED", `The payment provider rejected this request: ${err.message}`, { paymentId: payment._id });
+    if (await isConduitApiError(err)) {
+      // 4xx = Conduit rejected the request. A 502 "Payment provider error: …"
+      // = the provider (Paystack) refused the charge: verified against real
+      // Conduit, which records that transaction as `failed` and replays the same
+      // error for the same idempotency key. Both are definitive, so mark the
+      // payment failed (a retry needs a fresh checkout) instead of leaving it
+      // `initiated` and blocking the tenant for the in-flight window.
+      const providerRefused = err.status === 502 && /^Payment provider error/i.test(String(err.message));
+      if ((err.status >= 400 && err.status < 500) || providerRefused) {
+        console.error(
+          `billing: Conduit refused payment ${payment._id}: status=${err.status} message=${err.message} ` +
+          `correlationId=${err.correlationId ?? "n/a"}`
+        );
+        payment.status = "failed";
+        payment.failureReason = String(err.message).slice(0, 300);
+        await payment.save();
+        const userMessage = providerRefused
+          ? "The payment provider couldn't start this payment. Check the mobile money number and network, then try again."
+          : `The payment provider rejected this request: ${err.message}`;
+        throw new BillingError(422, "PAYMENT_REJECTED", userMessage, {
+          paymentId: payment._id, ...(err.correlationId ? { correlationId: err.correlationId } : {}),
+        });
+      }
     }
     // Network error / 5xx: outcome unknown. Row stays `initiated`; retrying with
     // the same Idempotency-Key re-sends the same Conduit idempotency key, so it
-    // cannot double-charge.
-    throw new BillingError(502, "PROVIDER_UNAVAILABLE", "Couldn't reach the payment provider. Please retry.", { retryable: true, paymentId: payment._id });
+    // cannot double-charge. Log what actually happened (Conduit's correlationId
+    // lets its logs be matched) — without it a provider-side misconfiguration
+    // looks identical to a network blip.
+    console.error(
+      `billing: Conduit call failed for payment ${payment._id}: status=${err.status ?? "n/a"} ` +
+      `message=${err.message} correlationId=${err.correlationId ?? "n/a"}`
+    );
+    throw new BillingError(502, "PROVIDER_UNAVAILABLE", "Couldn't reach the payment provider. Please retry.", {
+      retryable: true, paymentId: payment._id, ...(err.correlationId ? { correlationId: err.correlationId } : {}),
+    });
   }
 };
 

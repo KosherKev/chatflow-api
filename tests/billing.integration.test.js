@@ -227,6 +227,20 @@ test("provider rejects (4xx): payment marked failed and the tenant can try again
   assert.equal((await checkout(t)).status, 201, "a failed payment doesn't block a new attempt");
 });
 
+test("provider refuses the charge (Conduit 502 'Payment provider error'): definitive — payment failed, and a fresh checkout is NOT blocked", async () => {
+  const t = await newTenant();
+  fake.setMode("providerError");
+  const res = await checkout(t);
+  assert.equal(res.status, 422);
+  assert.equal(res.body.code, "PAYMENT_REJECTED");
+  assert.equal(res.body.correlationId, "corr-fake-1");
+  assert.match(res.body.message, /Check the mobile money number/);
+  assert.equal((await paymentDoc(res.body.paymentId)).status, "failed");
+
+  fake.setMode("normal");
+  assert.equal((await checkout(t)).status, 201, "a refused payment must not hold the in-flight lock");
+});
+
 test("OTP edge case: wrong code is 422 INVALID_OTP, right code moves to processing", async () => {
   const t = await newTenant();
   fake.setMode("otp");
