@@ -1094,9 +1094,13 @@
     if (email) metadata.email = email;
     // Re-hit the (idempotent) registration endpoint, which merges metadata
     // into the existing visitor. A failure must never block the chat itself.
+    // Must carry the visitor's token: a bare visitorId no longer resumes a session
+    // (security pass), so without it this would create a second, stray visitor.
+    var preHeaders = { "Content-Type": "application/json" };
+    if (state.visitorToken) preHeaders["Authorization"] = "Bearer " + state.visitorToken;
     fetch(API_BASE + "/api/v1/widget/visitor", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: preHeaders,
       body: JSON.stringify({ widgetId: WIDGET_ID, visitorId: state.visitorId, metadata: metadata }),
     })
       .catch(function() {})
@@ -1839,10 +1843,12 @@
 
           // Pre-chat identity card: only for a visitor we know nothing about
           // and who hasn't chatted yet; once per visitor; tenants can opt out
-          // with ChatFlowConfig.prechatForm = false (audit F-20).
+          // with ChatFlowConfig.prechatForm = false (audit F-20). Details the host
+          // system already supplied (ChatFlowConfig.visitor -> stored server-side)
+          // are never asked for again: any of name / email / phone counts as known.
           var md = (reg && reg.visitor && reg.visitor.metadata) || {};
           if (cfg.prechatForm !== false && !reg.existingConversation &&
-              !md.name && !md.email && !lsGet(LS_PRECHAT)) {
+              !md.name && !md.email && !md.phone && !lsGet(LS_PRECHAT)) {
             _setPrechat(dom, true);
           }
 

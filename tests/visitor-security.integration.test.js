@@ -191,6 +191,29 @@ test("tokens that don't prove ownership are ignored: forged, wrong secret, wrong
   assert.equal(r.body.data.visitor.visitorId, v.visitorId, "the TOKEN decides who you are, not the body");
 });
 
+test("pre-chat submit (audit F-20): re-registering WITH the token merges name/email into the SAME visitor and creates no second one; host-supplied details are stored and returned so the widget doesn't ask again", async () => {
+  const p = await newProperty();
+  const first = await register({ widgetId: p.widgetId });
+  const { visitorId } = first.body.data.visitor;
+  const token = first.body.data.visitorToken;
+  const count = () => M.Visitor().countDocuments({ propertyId: p.propertyId });
+  assert.equal(await count(), 1);
+
+  const merged = await register({ widgetId: p.widgetId, visitorId, metadata: { name: "Kofi", email: "kofi@test.example" } }, { Authorization: `Bearer ${token}` });
+  assert.equal(merged.body.data.visitor.visitorId, visitorId);
+  assert.equal(await count(), 1, "the widget's pre-chat submit must not create a stray visitor");
+  assert.deepEqual({ n: (await meta(visitorId)).name, e: (await meta(visitorId)).email }, { n: "Kofi", e: "kofi@test.example" });
+
+  // Details supplied by the host system on first contact are stored and echoed back:
+  // the widget skips its pre-chat card when any of name/email/phone comes back.
+  const sys = await register({ widgetId: p.widgetId, metadata: { name: "Ama", phone: "+233201234567" } });
+  assert.equal(sys.body.data.visitor.metadata.name, "Ama");
+  assert.equal(sys.body.data.visitor.metadata.phone, "+233201234567");
+  const onlyPhone = await register({ widgetId: p.widgetId, metadata: { phone: "+233209999999" } });
+  assert.equal(onlyPhone.body.data.visitor.metadata.phone, "+233209999999");
+  assert.equal(onlyPhone.body.data.visitor.metadata.name, null);
+});
+
 // ─── 3. input validation ───────────────────────────────────────────────────
 
 test("browser / os / currentPage are validated, capped, and only http(s) page URLs are kept", async () => {
