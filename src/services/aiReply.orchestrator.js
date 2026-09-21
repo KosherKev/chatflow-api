@@ -14,6 +14,7 @@ const Property = require("../models/Property");
 const { conversationRoom, tenantRoom } = require("../socket/rooms");
 const { getEffectivePlan } = require("./entitlement.service");
 const credits = require("./aiCredits.service");
+const creditNotices = require("./aiCreditNotices.service");
 const aiReplyService = require("./aiReplyService");
 const { retrieve } = require("./knowledge/retrieve");
 const { tokenize } = require("./knowledge/tokenize");
@@ -103,7 +104,12 @@ const maybeReply = async ({ io, property, conversationId, content }) => {
 
     // ── reserve a credit, call the model ────────────────────────────────────
     reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
-    if (!reservation.ok) { reservation = null; return { handled: false, reason: "no_credits" }; }
+    if (!reservation.ok) {
+      reservation = null;
+      creditNotices.notify(tenantId, 0); // fire and forget; never throws
+      return { handled: false, reason: "no_credits" };
+    }
+    creditNotices.notify(tenantId, reservation.balance);
 
     typing(io, convo._id, true);
     let out;

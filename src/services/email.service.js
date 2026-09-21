@@ -308,8 +308,37 @@ const sendPlanNotice = (tenantEmail, tenantName, stage, { expiresAt, proEndsAt }
   });
 };
 
+/**
+ * AI credit balance notice (A6). stage: "low" | "out". Same shape as sendPlanNotice;
+ * no prices in the email (the app shows the real pack list).
+ */
+const sendAiCreditsNotice = (tenantEmail, tenantName, stage, { balance = 0 } = {}) => {
+  const copy = {
+    low: {
+      subject: `Your ${APP_NAME} AI reply credits are running low`,
+      body: `You have <strong>${balance}</strong> AI reply credit${balance === 1 ? "" : "s"} left. When they run out, the AI assistant stops answering and visitors get the normal offline flow until an agent replies. Buy another pack to keep it going.`,
+    },
+    out: {
+      subject: `Your ${APP_NAME} AI reply credits have run out`,
+      body: `Your AI reply credits are used up, so the AI assistant has stopped answering visitors. They now get the normal offline flow until an agent replies. Buy a credit pack to switch it back on.`,
+    },
+  }[stage];
+  if (!copy) return Promise.resolve({ ok: false, error: `unknown stage ${stage}` });
+  return send({
+    to: tenantEmail,
+    subject: copy.subject,
+    html: layout(copy.subject, `
+      <h2>${copy.subject}</h2>
+      <p>Hi ${tenantName || "there"},</p>
+      <p>${copy.body}</p>
+      <a class="btn" href="chatflow://ai-credits">Open ${APP_NAME} to buy credits</a>
+    `),
+  });
+};
+
 module.exports = {
   sendPlanNotice,
+  sendAiCreditsNotice,
   sendTenantWelcome,
   sendAgentInvite,
   sendPasswordReset,

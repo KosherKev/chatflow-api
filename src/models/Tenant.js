@@ -38,6 +38,11 @@ const tenantSchema = new mongoose.Schema(
     billing: {
       reminderRank: { type: Number, default: 0 },
       reminderForExpiry: { type: Date, default: null },
+      // AI credit purchases (A6): size of the last purchased pack (the 20% low-balance
+      // threshold is derived from it) and the highest low-balance notice already sent
+      // since the last top-up (0 none, 1 low, 2 out of credits). Written by aiCredits.service.
+      aiPackSize: { type: Number, default: 0 },
+      aiNoticeRank: { type: Number, default: 0 },
     },
     isActive: {
       type: Boolean,

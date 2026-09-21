@@ -21,6 +21,21 @@ router.use(protect, restrictTo("owner", "admin"));
 // GET /api/v1/billing/ai-credits — AI reply credit balance + recent ledger
 router.get("/ai-credits", billingController.aiCreditsInfo);
 
+// POST /api/v1/billing/ai-credits/checkout — buy an AI credit pack (Pro only). Same
+// Idempotency-Key + per-tenant checkout limit as Pro terms.
+router.post(
+  "/ai-credits/checkout",
+  checkoutLimiter,
+  [
+    header("idempotency-key").isString().isLength({ min: 8, max: 100 }).withMessage("Idempotency-Key header (8–100 chars) is required"),
+    body("packId").isString().matches(/^[a-z0-9_-]{1,32}$/).withMessage("packId is required"),
+    body("method").isIn(["momo", "card"]).withMessage("method must be momo or card"),
+    body("phone").if(body("method").equals("momo")).matches(/^[0-9+]{9,15}$/).withMessage("A valid mobile money number is required"),
+    body("network").if(body("method").equals("momo")).isIn(["MTN", "TELECEL", "AT"]).withMessage("network must be MTN, TELECEL or AT"),
+  ],
+  billingController.checkoutCredits
+);
+
 // GET /api/v1/billing/plans — price list + current plan
 router.get("/plans", billingController.getPlans);
 

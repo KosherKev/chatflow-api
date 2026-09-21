@@ -15,6 +15,8 @@ const Counter = require("../models/Counter");
 const { getBillingConfig, TERM_MONTHS } = require("../config/billing");
 const { getConduit, isConduitApiError } = require("./conduit.service");
 const entitlement = require("./entitlement.service");
+const aiCredits = require("./aiCredits.service");
+const { lowThreshold } = require("./aiCreditNotices.service");
 
 const INFLIGHT_MS = 10 * 60 * 1000;   // a payment younger than this blocks a second checkout
 const CLAIM_STALE_MS = 2 * 60 * 1000; // an apply claim older than this may be retaken
@@ -44,6 +46,9 @@ const paymentView = (p) => ({
   _id: p._id,
   kind: p.kind,
   term: p.term,
+  packId: p.packId,
+  credits: p.credits,
+  creditsBalanceAfter: p.creditsBalanceAfter,
   amountPesewas: p.amountPesewas,
   currency: p.currency,
   method: p.method,
@@ -58,6 +63,28 @@ const paymentView = (p) => ({
   planExpiresAtAfter: p.planExpiresAtAfter,
 });
 
+/**
+ * AI credit packs for the plans + credits views. Packs come from env config only.
+ * `canPurchase` is false on Free (packs are Pro-only) — the list is still shown so
+ * a client can render "upgrade to buy credits".
+ */
+const getAiCreditsOffer = async (tenantId, cfg = getBillingConfig()) => {
+  const tenant = await Tenant.findById(tenantId).select("plan planExpiresAt aiReplyCredits billing");
+  const pro = entitlement.effectivePlan(tenant) === "pro";
+  return {
+    available: cfg.aiCreditsReady,
+    proRequired: true,
+    canPurchase: cfg.aiCreditsReady && pro,
+    currency: cfg.currency,
+    balance: tenant.aiReplyCredits || 0,
+    lowBalanceThreshold: lowThreshold(tenant.billing?.aiPackSize),
+    packs: cfg.packs.map((p) => ({
+      id: p.id, name: p.name, credits: p.credits, amountPesewas: p.amountPesewas,
+      perCreditPesewas: Math.round((p.amountPesewas / p.credits) * 100) / 100,
+    })),
+  };
+};
+
 const getPlans = async (tenantId) => {
   const cfg = getBillingConfig();
   const tenant = await Tenant.findById(tenantId).select("plan planExpiresAt");
@@ -68,6 +95,7 @@ const getPlans = async (tenantId) => {
       term, months: TERM_MONTHS[term], amountPesewas,
     })),
     methods: ["momo", ...(cfg.callbackUrl ? ["card"] : [])],
+    aiCredits: await getAiCreditsOffer(tenantId, cfg),
     current: {
       plan: tenant.plan,
       planExpiresAt: tenant.planExpiresAt || null,
@@ -79,22 +107,36 @@ const getPlans = async (tenantId) => {
 
 // ─── Checkout ────────────────────────────────────────────────────────────────
 
-const createCheckout = async ({ tenantId, agentId = null, term, method, phone, network, email, idempotencyKey }) => {
+const createCheckout = async ({ tenantId, agentId = null, kind = "pro_term", term, packId, method, phone, network, email, idempotencyKey }) => {
   const cfg = getBillingConfig();
-  if (!cfg.ready) throw new BillingError(503, "BILLING_UNAVAILABLE", "Billing is not available right now");
-  const amountPesewas = cfg.prices[term];
-  if (!amountPesewas) throw new BillingError(400, "INVALID_TERM", "Unknown or unavailable term");
+  const isCredits = kind === "ai_credits";
+  let amountPesewas, pack = null;
+  if (isCredits) {
+    if (!cfg.aiCreditsReady) throw new BillingError(503, "BILLING_UNAVAILABLE", "AI credits are not available right now");
+    pack = cfg.packs.find((p) => p.id === packId);
+    if (!pack) throw new BillingError(400, "INVALID_PACK", "Unknown or unavailable credit pack");
+    amountPesewas = pack.amountPesewas;
+  } else {
+    if (!cfg.ready) throw new BillingError(503, "BILLING_UNAVAILABLE", "Billing is not available right now");
+    amountPesewas = cfg.prices[term];
+    if (!amountPesewas) throw new BillingError(400, "INVALID_TERM", "Unknown or unavailable term");
+  }
   if (method === "card" && !cfg.callbackUrl) throw new BillingError(400, "METHOD_UNAVAILABLE", "Card payments are not available");
   if (!idempotencyKey) throw new BillingError(400, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required");
 
   const tenant = await Tenant.findById(tenantId).select("plan planExpiresAt");
-  if (tenant.plan === "pro" && !tenant.planExpiresAt) {
+  if (isCredits) {
+    // Pro-only (PAYMENTS_PLAN §11): resolved through the single entitlement check.
+    if (entitlement.effectivePlan(tenant) !== "pro") {
+      throw new BillingError(403, "PRO_REQUIRED", "AI reply credits are available on the Pro plan. Upgrade to buy credits.");
+    }
+  } else if (tenant.plan === "pro" && !tenant.planExpiresAt) {
     throw new BillingError(409, "ALREADY_PRO_NO_EXPIRY", "This account already has Pro with no expiry");
   }
 
   let payment = await Payment.findOne({ tenantId, idempotencyKey });
   if (payment) {
-    if (payment.term !== term || payment.method !== method) {
+    if (payment.kind !== kind || (isCredits ? payment.packId !== packId : payment.term !== term) || payment.method !== method) {
       throw new BillingError(409, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was used for a different request");
     }
     if (payment.conduitRef || !PENDING.includes(payment.status)) return payment; // replay
@@ -107,7 +149,8 @@ const createCheckout = async ({ tenantId, agentId = null, term, method, phone, n
     }
     try {
       payment = await Payment.create({
-        tenantId, paidByAgentId: agentId, term, amountPesewas, currency: cfg.currency, method,
+        tenantId, paidByAgentId: agentId, kind, amountPesewas, currency: cfg.currency, method,
+        ...(isCredits ? { packId: pack.id, credits: pack.credits } : { term }),
         network: method === "momo" ? network : null,
         phoneLast4: method === "momo" ? String(phone).slice(-4) : null,
         idempotencyKey,
@@ -122,8 +165,14 @@ const createCheckout = async ({ tenantId, agentId = null, term, method, phone, n
 
   const { client } = await getConduit();
   const amount = payment.amountPesewas / 100; // Conduit takes major units
-  const metadata = { paymentId: String(payment._id), tenantId: String(tenantId), term };
-  const description = `ChatFlow Pro — ${TERM_MONTHS[term]} month${TERM_MONTHS[term] > 1 ? "s" : ""}`;
+  // Describe from the frozen row, not the request, so a replay matches the original charge.
+  const metadata = {
+    paymentId: String(payment._id), tenantId: String(tenantId), kind: payment.kind,
+    ...(isCredits ? { packId: payment.packId } : { term: payment.term }),
+  };
+  const description = isCredits
+    ? `ChatFlow AI credits — ${payment.credits} replies`
+    : `ChatFlow Pro — ${TERM_MONTHS[payment.term]} month${TERM_MONTHS[payment.term] > 1 ? "s" : ""}`;
   try {
     if (method === "momo") {
       const r = await client.payments.initiateCharge(
@@ -230,26 +279,41 @@ const applyPayment = async (paymentId) => {
   );
   if (!claimed) return { applied: false, payment: await Payment.findById(paymentId) };
 
-  // 2. Extend the plan — unless a previous (crashed) attempt already did.
-  const already = await PlanChange.findOne({ paymentId: claimed._id });
-  let planExpiresAtAfter = already?.to?.planExpiresAt || null;
+  // 2. Grant the entitlement — unless a previous (crashed) attempt already did.
+  let planExpiresAtAfter = null;
+  let creditsBalanceAfter = null;
   let note = null;
 
-  if (!already) {
-    const tenant = await Tenant.findById(claimed.tenantId).select("plan planExpiresAt");
-    if (tenant.plan === "pro" && !tenant.planExpiresAt) {
-      note = "Tenant has Pro with no expiry; payment recorded but plan not changed";
-      planExpiresAtAfter = null;
-    } else {
-      // Stack on a still-running term; otherwise start from now (inside the
-      // grace window the old term is treated as ended, so no free days are added).
-      const base = tenant.plan === "pro" && tenant.planExpiresAt && tenant.planExpiresAt > now ? tenant.planExpiresAt : now;
-      planExpiresAtAfter = addMonths(base, TERM_MONTHS[claimed.term]);
-      await entitlement.setTenantPlan({
-        tenantId: claimed.tenantId, plan: "pro", planExpiresAt: planExpiresAtAfter,
-        source: "payment", actor: `payment:${claimed._id}`, paymentId: claimed._id,
-        reason: `Pro ${claimed.term} purchase via ${claimed.method} (conduit ref ${claimed.conduitRef})`,
-      });
+  if (claimed.kind === "ai_credits") {
+    // Paid money is always honoured, even if Pro lapsed since checkout: the credits
+    // are kept (the AI simply stays off until Pro returns). aiCredits.adjust is
+    // itself idempotent per payment, so a crash-recovery re-run can't grant twice.
+    const r = await aiCredits.adjust(claimed.tenantId, claimed.credits, {
+      reason: "purchase", ref: String(claimed._id), actor: `payment:${claimed._id}`,
+      note: `Pack ${claimed.packId} (${claimed.credits} credits)`, packSize: claimed.credits,
+    });
+    if (!r.ok) throw new Error(`credit grant failed for payment ${claimed._id}`); // claim goes stale → reconcile retries
+    creditsBalanceAfter = r.balance ?? null;
+  } else {
+    const already = await PlanChange.findOne({ paymentId: claimed._id });
+    planExpiresAtAfter = already?.to?.planExpiresAt || null;
+
+    if (!already) {
+      const tenant = await Tenant.findById(claimed.tenantId).select("plan planExpiresAt");
+      if (tenant.plan === "pro" && !tenant.planExpiresAt) {
+        note = "Tenant has Pro with no expiry; payment recorded but plan not changed";
+        planExpiresAtAfter = null;
+      } else {
+        // Stack on a still-running term; otherwise start from now (inside the
+        // grace window the old term is treated as ended, so no free days are added).
+        const base = tenant.plan === "pro" && tenant.planExpiresAt && tenant.planExpiresAt > now ? tenant.planExpiresAt : now;
+        planExpiresAtAfter = addMonths(base, TERM_MONTHS[claimed.term]);
+        await entitlement.setTenantPlan({
+          tenantId: claimed.tenantId, plan: "pro", planExpiresAt: planExpiresAtAfter,
+          source: "payment", actor: `payment:${claimed._id}`, paymentId: claimed._id,
+          reason: `Pro ${claimed.term} purchase via ${claimed.method} (conduit ref ${claimed.conduitRef})`,
+        });
+      }
     }
   }
 
@@ -258,7 +322,7 @@ const applyPayment = async (paymentId) => {
   const receiptNo = claimed.receiptNo || `CF-${year}-${String(await Counter.next(`receipt-${year}`)).padStart(6, "0")}`;
   const payment = await Payment.findByIdAndUpdate(
     claimed._id,
-    { $set: { appliedAt: new Date(), planExpiresAtAfter, receiptNo, note } },
+    { $set: { appliedAt: new Date(), planExpiresAtAfter, creditsBalanceAfter, receiptNo, note } },
     { new: true }
   );
   return { applied: true, payment };
@@ -319,6 +383,6 @@ const refreshPayment = async ({ tenantId, paymentId }) => {
 };
 
 module.exports = {
-  BillingError, addMonths, paymentView, getPlans, createCheckout, submitOtp,
+  BillingError, addMonths, paymentView, getPlans, getAiCreditsOffer, createCheckout, submitOtp,
   applyPayment, handleOutcome, pollPayment, refreshPayment, PENDING, CLAIM_STALE_MS, INFLIGHT_MS,
 };

@@ -19,5 +19,10 @@ const aiCreditLedgerSchema = new mongoose.Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 aiCreditLedgerSchema.index({ tenantId: 1, createdAt: -1 });
+// Backstop: one purchase grant per payment, whatever the callers do.
+aiCreditLedgerSchema.index(
+  { ref: 1 },
+  { unique: true, partialFilterExpression: { reason: "purchase", ref: { $type: "string" } } }
+);
 
 module.exports = mongoose.model("AiCreditLedger", aiCreditLedgerSchema);

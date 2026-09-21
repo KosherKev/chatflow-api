@@ -2320,7 +2320,8 @@ Owner/admin only. Adding needs Pro; listing, searching and removing work on any 
 Limits: 20 items and 500 chunks per property (`422 SOURCE_LIMIT` / `CHUNK_LIMIT`). Settings: `PUT /properties/:id` with `settings.aiAutoReply { enabled, fallbackMessage(≤300) }` — enabling needs Pro (`403`); disabling never does.
 
 ## AI reply credits
-- `GET /api/v1/billing/ai-credits` (owner/admin) → `{ balance, ledger: [{ delta, reason: purchase|admin|reply|refund, balanceAfter, note, createdAt }] }`.
+- `GET /api/v1/billing/ai-credits` (owner/admin) → `{ available, canPurchase, currency, balance, lowBalanceThreshold, packs: [{ id, name, credits, amountPesewas, perCreditPesewas }], ledger: [{ delta, reason: purchase|admin|reply|refund, balanceAfter, note, createdAt }] }`. `GET /billing/plans` carries the same block as `aiCredits`.
+- `POST /api/v1/billing/ai-credits/checkout` (owner/admin, **Pro only** → 403 `PRO_REQUIRED`; `Idempotency-Key` header) `{ packId, method: momo|card, phone?, network? }` → 201 `{ payment }` (`kind: "ai_credits"`, `packId`, `credits`). Packs come from the server's `AI_CREDIT_PACKS`; the client never sends a price. Completion (webhook / `/payments/:id/refresh` / reconcile job) grants the credits exactly once. Errors: 400 `INVALID_PACK`, 403 `PRO_REQUIRED`, 409 `PAYMENT_IN_PROGRESS`/`IDEMPOTENCY_KEY_REUSED`, 422 `PAYMENT_REJECTED`, 503 `BILLING_UNAVAILABLE` (packs not configured).
 - `POST /api/v1/admin/tenants/:tenantId/ai-credits` (operator, `x-admin-token`) `{ amount: int ≠ 0, reason }` — grant (+) or remove (−, never below zero); `GET /admin/tenants/:id/billing` now includes `aiCredits { balance, ledger }`.
 - AI messages are delivered as normal `message:new` events with `senderType: "agent"`, `senderId: "ai"`, and **`isAi: true`** (also top-level on the event) plus `aiKind: "answer" | "fallback"`. While it is generating, the conversation room receives `agent:typing { agentId: "ai" }`.
 

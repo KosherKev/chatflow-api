@@ -395,3 +395,43 @@ test("when the AI doesn't handle it (no credits), the static auto-response still
   assert.ok(got.some((g) => g.isAutoResponse), "static auto-response delivered");
   assert.ok(!got.some((g) => g.isAi));
 });
+
+// ─── low-balance notices are triggered by real replies (A6) ─────────────────
+
+const withNoticeSpy = async (fn) => {
+  const email = require("../src/services/email.service");
+  const saved = email.sendAiCreditsNotice;
+  const calls = [];
+  email.sendAiCreditsNotice = async (...a) => { calls.push(a); return { ok: true }; };
+  try { await fn(calls); } finally { email.sendAiCreditsNotice = saved; }
+};
+const until = async (cond, ms = 2000) => { const end = Date.now() + ms; while (Date.now() < end) { if (cond()) return; await new Promise((r) => setTimeout(r, 20)); } };
+
+test("an answer that leaves ≤20% of the last pack sends the low-balance notice; running out sends the out notice", async () => {
+  await withNoticeSpy(async (calls) => {
+    const w = await world({ balance: 0 });
+    // bought a 10-credit pack (threshold 2), now 3 left: this reply leaves 2
+    await credits().adjust(w.tenantId, 3, { reason: "purchase", ref: `pay-hook-${w.tenantId}`, packSize: 10 });
+    await ask(w, "How long does shipping take?");
+    await until(() => calls.length >= 1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][2], "low");
+    assert.equal(calls[0][3].balance, 2);
+
+    await M.Tenant().findByIdAndUpdate(w.tenantId, { aiReplyCredits: 0 });
+    const { r } = await ask(w, "What are your opening hours?");
+    assert.equal(r.reason, "no_credits");
+    await until(() => calls.length >= 2);
+    assert.equal(calls[1][2], "out");
+  });
+});
+
+test("plenty of credits: no notice", async () => {
+  await withNoticeSpy(async (calls) => {
+    const w = await world({ balance: 0 });
+    await credits().adjust(w.tenantId, 100, { reason: "purchase", ref: `pay-hook2-${w.tenantId}`, packSize: 100 });
+    await ask(w, "How long does shipping take?");
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(calls.length, 0);
+  });
+});

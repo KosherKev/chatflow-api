@@ -125,7 +125,7 @@ test("adjust: grants add, removals never go below zero, bad amounts are refused"
 
 test("ledger always reconciles: sum of deltas equals the balance after any mix of operations", async () => {
   const t = await newTenant(0);
-  await credits().adjust(t.tenantId, 20, { reason: "purchase" });
+  await credits().adjust(t.tenantId, 20, { reason: "purchase", ref: "pay-test-1" });
   const rs = await Promise.all(Array.from({ length: 12 }, () => credits().reserve(t.tenantId)));
   await Promise.all(rs.slice(0, 5).map((r) => credits().refund(t.tenantId, r.reservationId)));
   await credits().adjust(t.tenantId, -3, { reason: "admin" });

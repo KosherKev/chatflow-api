@@ -9,8 +9,12 @@ const paymentSchema = new mongoose.Schema(
   {
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },
     paidByAgentId: { type: mongoose.Schema.Types.ObjectId, ref: "Agent", default: null },
-    kind: { type: String, enum: ["pro_term"], default: "pro_term" }, // "ai_credits" later
-    term: { type: String, enum: ["1m", "3m", "12m"], required: true },
+    kind: { type: String, enum: ["pro_term", "ai_credits"], default: "pro_term" },
+    term: { type: String, enum: ["1m", "3m", "12m"], required: function () { return this.kind === "pro_term"; } },
+    // ai_credits only: which pack, and the credit count frozen from config at creation.
+    packId: { type: String, default: null },
+    credits: { type: Number, default: null, validate: (v) => v == null || (Number.isInteger(v) && v > 0) },
+    creditsBalanceAfter: { type: Number, default: null },
     // Integer pesewas, frozen from server-side config at creation. Never client-supplied.
     amountPesewas: { type: Number, required: true, min: 1, validate: Number.isInteger },
     currency: { type: String, required: true },

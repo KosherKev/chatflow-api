@@ -39,6 +39,24 @@ const checkout = async (req, res) => {
   }
 };
 
+// POST /billing/ai-credits/checkout — buy a credit pack (Pro only; enforced in the service)
+const checkoutCredits = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+    const tenantId = resolveTenantId(req);
+    const { packId, method, phone, network } = req.body;
+    const email = req.tenant?.email || (await Tenant.findById(tenantId).select("email"))?.email;
+    const payment = await billing.createCheckout({
+      tenantId, agentId: req.agent?._id || null, kind: "ai_credits", packId, method, phone, network, email,
+      idempotencyKey: req.headers["idempotency-key"],
+    });
+    return success(res, { payment: billing.paymentView(payment) }, "Checkout started", 201);
+  } catch (err) {
+    return fail(res, err);
+  }
+};
+
 const submitOtp = async (req, res) => {
   try {
     const errors = validationResult(req);
@@ -85,8 +103,9 @@ const aiCreditsInfo = async (req, res) => {
     const tenantId = resolveTenantId(req);
     const aiCredits = require("../services/aiCredits.service");
     const ledger = await aiCredits.recentLedger(tenantId, 20);
+    const offer = await billing.getAiCreditsOffer(tenantId);
     return success(res, {
-      balance: await aiCredits.getBalance(tenantId),
+      ...offer, // balance, packs, canPurchase, lowBalanceThreshold, currency
       ledger: ledger.map((l) => ({ delta: l.delta, reason: l.reason, balanceAfter: l.balanceAfter, note: l.note, createdAt: l.createdAt })),
     });
   } catch (err) {
@@ -94,4 +113,4 @@ const aiCreditsInfo = async (req, res) => {
   }
 };
 
-module.exports = { aiCreditsInfo, getPlans, checkout, submitOtp, listPayments, getPayment, refresh };
+module.exports = { aiCreditsInfo, checkoutCredits, getPlans, checkout, submitOtp, listPayments, getPayment, refresh };

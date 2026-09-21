@@ -39,15 +39,40 @@ const refund = async (tenantId, reservationId, { note = null } = {}) => {
 
 /**
  * Add (or, for a negative amount, remove) credits. Negative adjustments never
- * take the balance below zero. @returns {{ok:boolean, balance?:number}}
+ * take the balance below zero. A grant re-arms the low-balance emails; a
+ * purchase also records the pack size the 20% threshold is derived from.
+ *
+ * A `purchase` is idempotent per `ref` (the payment id): a repeat returns the
+ * original result and grants nothing, so a duplicate webhook or a crash-recovery
+ * re-run cannot pay out twice. (A unique partial index on the ledger backs this up.)
+ * @returns {{ok:boolean, balance?:number, duplicate?:boolean}}
  */
-const adjust = async (tenantId, amount, { reason, ref = null, actor = null, note = null }) => {
+const adjust = async (tenantId, amount, { reason, ref = null, actor = null, note = null, packSize = null }) => {
   if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > MAX_GRANT) throw new Error("amount must be a non-zero integer (|n| ≤ 1,000,000)");
   if (!["purchase", "admin"].includes(reason)) throw new Error("invalid reason");
+  if (reason === "purchase") {
+    if (amount < 0 || !ref) throw new Error("a purchase must be positive and carry a payment ref");
+    const existing = await AiCreditLedger.findOne({ reason: "purchase", ref: String(ref) });
+    if (existing) return { ok: true, duplicate: true, balance: existing.balanceAfter };
+  }
   const filter = amount < 0 ? { _id: tenantId, aiReplyCredits: { $gte: -amount } } : { _id: tenantId };
-  const t = await Tenant.findOneAndUpdate(filter, { $inc: { aiReplyCredits: amount } }, { new: true }).select("aiReplyCredits");
+  const update = { $inc: { aiReplyCredits: amount } };
+  if (amount > 0) {
+    update.$set = { "billing.aiNoticeRank": 0, ...(reason === "purchase" && packSize ? { "billing.aiPackSize": packSize } : {}) };
+  }
+  const t = await Tenant.findOneAndUpdate(filter, update, { new: true }).select("aiReplyCredits");
   if (!t) return { ok: false };
-  await AiCreditLedger.create({ tenantId, delta: amount, reason, balanceAfter: t.aiReplyCredits, ref, actor, note });
+  try {
+    await AiCreditLedger.create({ tenantId, delta: amount, reason, balanceAfter: t.aiReplyCredits, ref: ref == null ? null : String(ref), actor, note });
+  } catch (err) {
+    if (err.code === 11000 && reason === "purchase") {
+      // Lost a race with another grant for the same payment: take ours back out.
+      await Tenant.updateOne({ _id: tenantId }, { $inc: { aiReplyCredits: -amount } });
+      const existing = await AiCreditLedger.findOne({ reason: "purchase", ref: String(ref) });
+      return { ok: true, duplicate: true, balance: existing?.balanceAfter };
+    }
+    throw err;
+  }
   return { ok: true, balance: t.aiReplyCredits };
 };
 
