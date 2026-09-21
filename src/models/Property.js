@@ -78,6 +78,19 @@ const propertySchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      // Pro only: widget appearance (audit F-19). Only allowlisted values —
+      // no arbitrary CSS or font URLs.
+      logoUrl: { type: String, default: null, maxlength: 500 }, // https image shown in the panel header
+      fontFamily: {
+        type: String,
+        enum: ["system", "serif", "mono", "rounded"],
+        default: "system",
+      },
+      bubbleIcon: {
+        type: String,
+        enum: ["chat", "mail", "help", "sparkle"],
+        default: "chat",
+      },
     },
     isActive: {
       type: Boolean,

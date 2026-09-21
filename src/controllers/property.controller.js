@@ -31,6 +31,9 @@ const listProperties = async (req, res) => {
         domainRestrictionEnabled: p.settings?.domainRestrictionEnabled ?? false,
         offlineMessage:           p.settings?.offlineMessage ?? "",
         showBranding:             p.settings?.showBranding ?? true,
+        logoUrl:                  p.settings?.logoUrl ?? null,
+        fontFamily:               p.settings?.fontFamily ?? "system",
+        bubbleIcon:               p.settings?.bubbleIcon ?? "chat",
         autoResponse: p.settings?.autoResponse?.enabled ? {
           enabled: true,
           message: p.settings.autoResponse.message,
@@ -103,7 +106,11 @@ const updateProperty = async (req, res) => {
     if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
 
     const tenantId = resolveTenantId(req);
-    const plan = req.tenant?.plan || "free";
+    // An admin agent's req has no req.tenant — resolve the plan from the
+    // tenant record so admins on a Pro account aren't treated as Free.
+    const plan = req.tenant?.plan ||
+      (await require("../models/Tenant").findById(tenantId).select("plan"))?.plan ||
+      "free";
 
     const property = await Property.findOne({ _id: req.params.propertyId, tenantId });
     if (!property) return notFound(res, "Property not found");
@@ -123,6 +130,23 @@ const updateProperty = async (req, res) => {
         property.settings.offlineMessage = settings.offlineMessage;
       if (settings.showBranding !== undefined)
         property.settings.showBranding = settings.showBranding;
+
+      // Widget appearance (audit F-19) — Pro only. Resetting to the default
+      // is always allowed; setting a non-default value on Free is refused
+      // with a clear reason rather than silently ignored.
+      const appearance = { logoUrl: null, fontFamily: "system", bubbleIcon: "chat" };
+      const wantsCustom = Object.keys(appearance).filter(
+        (k) => settings[k] !== undefined && settings[k] !== "" && settings[k] !== null && settings[k] !== appearance[k]
+      );
+      if (wantsCustom.length && plan !== "pro") {
+        return forbidden(
+          res,
+          `Widget customization (${wantsCustom.join(", ")}) requires a Pro plan. Upgrade to Pro to change your widget's logo, font, or icon.`
+        );
+      }
+      if (settings.logoUrl !== undefined) property.settings.logoUrl = settings.logoUrl || null;
+      if (settings.fontFamily !== undefined) property.settings.fontFamily = settings.fontFamily;
+      if (settings.bubbleIcon !== undefined) property.settings.bubbleIcon = settings.bubbleIcon;
 
       // Pro-only settings
       if (plan === "pro") {

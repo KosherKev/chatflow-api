@@ -40,6 +40,18 @@ router.put(
       .optional()
       .isIn(["bottom-right", "bottom-left"])
       .withMessage("Position must be bottom-right or bottom-left"),
+    body("settings.logoUrl")
+      .optional({ nullable: true })
+      .custom((v) => v === "" || (typeof v === "string" && v.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(v)))
+      .withMessage("logoUrl must be an https URL (max 500 characters)"),
+    body("settings.fontFamily")
+      .optional()
+      .isIn(["system", "serif", "mono", "rounded"])
+      .withMessage("fontFamily must be one of: system, serif, mono, rounded"),
+    body("settings.bubbleIcon")
+      .optional()
+      .isIn(["chat", "mail", "help", "sparkle"])
+      .withMessage("bubbleIcon must be one of: chat, mail, help, sparkle"),
     body("settings.welcomeMessage")
       .optional()
       .isLength({ max: 200 })

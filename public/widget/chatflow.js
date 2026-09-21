@@ -132,6 +132,7 @@
     "#cf-header-avatar { width: 44px !important; height: 44px !important; border-radius: 50% !important; background: rgba(255,255,255,.22) !important;",
     "  display: flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0 !important;",
     "  border: 2px solid rgba(255,255,255,.3) !important; }",
+    "#cf-header-avatar .cf-header-logo { width: 100% !important; height: 100% !important; border-radius: 50% !important; object-fit: cover !important; display: block !important; }",
     "#cf-header-avatar svg { width: 22px !important; height: 22px !important; fill: #fff !important; }",
     "#cf-header-info { flex: 1 !important; min-width: 0 !important; }",
     "#cf-header-name { color: #fff !important; font-size: 15px !important; font-weight: 700 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; letter-spacing: -.01em !important; display: block !important; }",
@@ -379,13 +380,28 @@
 
   // SVG paths
   var ICON_CHAT  = "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z";
+  // Bubble icon choices (audit F-19, Pro) — allowlisted keys only.
+  var BUBBLE_ICONS = {
+    chat:    ICON_CHAT,
+    mail:    "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z",
+    help:    "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z",
+    sparkle: "M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z",
+  };
+  // Font stacks use fonts already on the visitor's device — nothing is loaded
+  // from the network, so a tenant can't inject a font URL.
+  var FONT_STACKS = {
+    system:  "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif",
+    serif:   "Georgia, 'Times New Roman', Times, serif",
+    mono:    "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    rounded: "ui-rounded, 'SF Pro Rounded', 'Nunito', 'Segoe UI', system-ui, sans-serif",
+  };
   var ICON_CLOSE = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
   var ICON_SEND  = "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
   var ICON_AGENT = "M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z";
   var ICON_DOTS  = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 
   // ── Inject CSS ──────────────────────────────────────────────────────────────
-  function injectStyles(color) {
+  function injectStyles(color, fontKey) {
     // Remove any previously injected style to avoid duplicates on re-init
     var old = document.getElementById("cf-styles");
     if (old) old.parentNode.removeChild(old);
@@ -393,6 +409,10 @@
     var styleEl = document.createElement("style");
     styleEl.id = "cf-styles";
     styleEl.textContent = CSS.replace(/currentColor/g, color || "#6366f1");
+    // Non-default font (audit F-19): later rule, same specificity + !important.
+    if (fontKey && fontKey !== "system" && FONT_STACKS[fontKey]) {
+      styleEl.textContent += "\n#cf-widget, #cf-widget * { font-family: " + FONT_STACKS[fontKey] + " !important; }";
+    }
 
     // Append to <body> so our rules come AFTER all <head> stylesheets
     // in the cascade, giving us the highest specificity without needing
@@ -415,7 +435,7 @@
       (isRight ? "right:20px" : "left:20px"),
     ].join(";");
 
-    var chatIcon  = svgIcon(ICON_CHAT);  chatIcon.classList.add("cf-chat-icon");
+    var chatIcon  = svgIcon(BUBBLE_ICONS[config.settings.bubbleIcon] || ICON_CHAT);  chatIcon.classList.add("cf-chat-icon");
     var closeIcon = svgIcon(ICON_CLOSE); closeIcon.classList.add("cf-close-icon");
     bubble.appendChild(chatIcon);
     bubble.appendChild(closeIcon);
@@ -436,7 +456,23 @@
 
     // Header
     var avatarEl = el("div", { id: "cf-header-avatar" });
-    avatarEl.appendChild(svgIcon(ICON_AGENT));
+    // Tenant logo (audit F-19, Pro) replaces the generic agent glyph. Must be
+    // an https URL (server-validated, re-checked here); set via .src, never
+    // innerHTML. If it fails to load, fall back to the glyph.
+    var logoUrl = config.settings.logoUrl;
+    if (typeof logoUrl === "string" && /^https:\/\//.test(logoUrl)) {
+      var logoImg = document.createElement("img");
+      logoImg.alt = "";
+      logoImg.className = "cf-header-logo";
+      logoImg.onerror = function() {
+        if (logoImg.parentNode) logoImg.parentNode.removeChild(logoImg);
+        avatarEl.appendChild(svgIcon(ICON_AGENT));
+      };
+      logoImg.src = logoUrl;
+      avatarEl.appendChild(logoImg);
+    } else {
+      avatarEl.appendChild(svgIcon(ICON_AGENT));
+    }
 
     var statusDot  = el("span", { id: "cf-status-dot",  class: config.isOnline ? "" : "cf-offline" });
     var statusText = el("span", { id: "cf-status-text" });
@@ -593,7 +629,7 @@
     // Inject styles AFTER appending to body so the <style> tag is last
     // in document order, giving it the highest cascade priority over
     // any framework CSS (Tailwind, Bootstrap, Next.js global styles, etc.)
-    injectStyles(color);
+    injectStyles(color, config.settings.fontFamily);
 
     attachBtn.addEventListener("click", function() { fileInput.click(); });
     fileInput.addEventListener("change", function() {

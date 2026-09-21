@@ -4,6 +4,7 @@ const Visitor    = require("../models/Visitor");
 const Conversation = require("../models/Conversation");
 const Message    = require("../models/Message");
 const Agent      = require("../models/Agent");
+const Tenant     = require("../models/Tenant");
 const { generateVisitorId } = require("../utils/generators");
 const { generateVisitorToken } = require("../middleware/visitor.middleware");
 const { success, error, notFound, badRequest, unauthorized } = require("../utils/apiResponse");
@@ -43,6 +44,11 @@ const initWidget = async (req, res) => {
     // Determine online/offline status considering operating hours (pro)
     const isOnline = !!onlineAgent;
 
+    // Widget appearance + branding removal are Pro features (audit F-19).
+    // Resolved at request time so a downgrade reverts the widget to defaults.
+    const tenant = await Tenant.findById(property.tenantId).select("plan");
+    const isPro = tenant?.plan === "pro";
+
     // Build the public config — only expose what the snippet needs
     return success(res, {
       widgetId: property.widgetId,
@@ -56,7 +62,10 @@ const initWidget = async (req, res) => {
         position: property.settings.position,
         autoResponse: property.settings.autoResponse,
         // Only expose branding flag so the snippet knows whether to show it
-        showBranding: true, // will be false for pro tenants (Phase 10 polish)
+        showBranding: isPro ? property.settings.showBranding !== false : true,
+        logoUrl:    isPro ? property.settings.logoUrl || null : null,
+        fontFamily: isPro ? property.settings.fontFamily || "system" : "system",
+        bubbleIcon: isPro ? property.settings.bubbleIcon || "chat" : "chat",
       },
       isOnline,
     });
