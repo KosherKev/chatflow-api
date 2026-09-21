@@ -44,6 +44,10 @@ const messageSchema = new mongoose.Schema(
     ],
     isRead:  { type: Boolean, default: false },
     readAt:  { type: Date, default: null },
+    // AI auto-reply messages are stored as senderType "agent" (every client already
+    // renders that side) and flagged here so clients can label them.
+    isAi:   { type: Boolean, default: false },
+    aiKind: { type: String, enum: ["answer", "fallback", null], default: null },
   },
   {
     timestamps: true,

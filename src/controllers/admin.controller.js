@@ -3,6 +3,7 @@ const { validationResult } = require("express-validator");
 const Tenant = require("../models/Tenant");
 const PlanChange = require("../models/PlanChange");
 const Payment = require("../models/Payment");
+const aiCredits = require("../services/aiCredits.service");
 const entitlement = require("../services/entitlement.service");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 
@@ -37,6 +38,7 @@ const getTenantBilling = async (req, res) => {
       tenant: { _id: tenant._id, name: tenant.name, email: tenant.email, ...planView(tenant) },
       planChanges: changes,
       payments,
+      aiCredits: { balance: await aiCredits.getBalance(tenantId), ledger: await aiCredits.recentLedger(tenantId, 50) },
     });
   } catch (err) {
     console.error("admin getTenantBilling error:", err);
@@ -63,4 +65,22 @@ const setTenantPlan = async (req, res) => {
   }
 };
 
-module.exports = { findTenants, getTenantBilling, setTenantPlan };
+// POST /admin/tenants/:tenantId/ai-credits { amount, reason } — grant (+) or remove (−) AI reply credits.
+const adjustAiCredits = async (req, res) => {
+  try {
+    const { tenantId } = req.params;
+    if (!mongoose.isValidObjectId(tenantId)) return badRequest(res, "Invalid tenant id");
+    const { amount, reason } = req.body;
+    if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1000000) return badRequest(res, "amount must be a non-zero integer (max 1,000,000)");
+    if (typeof reason !== "string" || !reason.trim()) return badRequest(res, "reason is required");
+    if (!(await Tenant.exists({ _id: tenantId }))) return notFound(res, "Tenant not found");
+    const r = await aiCredits.adjust(tenantId, amount, { reason: "admin", actor: req.adminActor, note: reason.trim().slice(0, 500) });
+    if (!r.ok) return badRequest(res, "That would take the balance below zero");
+    return success(res, { balance: r.balance }, "AI credits updated");
+  } catch (err) {
+    console.error("admin adjustAiCredits error:", err);
+    return error(res);
+  }
+};
+
+module.exports = { findTenants, getTenantBilling, setTenantPlan, adjustAiCredits };

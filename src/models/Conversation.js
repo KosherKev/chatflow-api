@@ -39,6 +39,8 @@ const conversationSchema = new mongoose.Schema(
     unreadByAgent:   { type: Number, default: 0 },
     unreadByVisitor: { type: Number, default: 0 },
     closedAt: { type: Date, default: null },
+    // Short-lived lock so only one AI reply runs per conversation at a time.
+    aiLockUntil: { type: Date, default: null },
   },
   {
     timestamps: true,

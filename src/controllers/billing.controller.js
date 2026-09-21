@@ -80,4 +80,18 @@ const refresh = async (req, res) => {
   }
 };
 
-module.exports = { getPlans, checkout, submitOtp, listPayments, getPayment, refresh };
+const aiCreditsInfo = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const aiCredits = require("../services/aiCredits.service");
+    const ledger = await aiCredits.recentLedger(tenantId, 20);
+    return success(res, {
+      balance: await aiCredits.getBalance(tenantId),
+      ledger: ledger.map((l) => ({ delta: l.delta, reason: l.reason, balanceAfter: l.balanceAfter, note: l.note, createdAt: l.createdAt })),
+    });
+  } catch (err) {
+    return fail(res, err);
+  }
+};
+
+module.exports = { aiCreditsInfo, getPlans, checkout, submitOtp, listPayments, getPayment, refresh };

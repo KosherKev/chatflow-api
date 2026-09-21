@@ -33,6 +33,8 @@ const tenantSchema = new mongoose.Schema(
     // Expiry/renewal reminder bookkeeping (Phase 3.3). `reminderRank` is the
     // highest notice already sent FOR the expiry in `reminderForExpiry`; when the
     // plan is renewed the expiry changes, so the stages start over automatically.
+    // Prepaid AI auto-reply credits (1 per AI answer). Written ONLY by aiCredits.service.
+    aiReplyCredits: { type: Number, default: 0, min: 0 },
     billing: {
       reminderRank: { type: Number, default: 0 },
       reminderForExpiry: { type: Date, default: null },

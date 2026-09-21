@@ -18,6 +18,9 @@ const checkoutLimiter = rateLimit({
 
 router.use(protect, restrictTo("owner", "admin"));
 
+// GET /api/v1/billing/ai-credits — AI reply credit balance + recent ledger
+router.get("/ai-credits", billingController.aiCreditsInfo);
+
 // GET /api/v1/billing/plans — price list + current plan
 router.get("/plans", billingController.getPlans);
 

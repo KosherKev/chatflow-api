@@ -8,6 +8,7 @@ const { conversationRoom, tenantRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
 const { isWithinOperatingHours } = require("../../utils/operatingHours");
+const aiReply = require("../../services/aiReply.orchestrator");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -235,7 +236,15 @@ const visitorHandler = (io, socket) => {
         }
       }
 
-      if (isNewConvo && !onlineAgent && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
+      // AI auto-reply (Pro): answers from the property's knowledge base while no
+      // agent is online. If it posted anything, skip the static auto-response so the
+      // visitor doesn't get two replies. Never throws (see aiReply.orchestrator).
+      let aiHandled = false;
+      if (!onlineAgent) {
+        aiHandled = (await aiReply.maybeReply({ io, property, conversationId: convo._id, content: content.trim() })).handled;
+      }
+
+      if (isNewConvo && !onlineAgent && !aiHandled && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
         // Only fire auto-response if within operating hours
         if (isWithinOperatingHours(property.settings.operatingHours)) {
           const autoMsg = await Message.create({

@@ -24,4 +24,7 @@ router.patch(
   adminController.setTenantPlan
 );
 
+// POST /api/v1/admin/tenants/:tenantId/ai-credits — grant/remove AI reply credits (reason required)
+router.post("/tenants/:tenantId/ai-credits", adminController.adjustAiCredits);
+
 module.exports = router;
