@@ -89,12 +89,14 @@ Our shop in Osu is open Monday to Saturday from 9am to 6pm. We are closed on Sun
 async function world({ pro = true, enabled = true, balance = 5, knowledge = true, expired = false } = {}) {
   const email = `own-${Date.now()}-${Math.random().toString(36).slice(2)}@example.test`;
   const reg = await request(app).post("/api/v1/auth/register").send({ name: "Owner", email, password: "correcthorse1" });
+  assert.equal(reg.status, 201, `world(): register failed: ${reg.status} ${reg.text}`); // diagnostic for the known flake
   const token = reg.body.data.accessToken;
   const tenantId = reg.body.data.tenant._id;
   await M.Tenant().findByIdAndUpdate(tenantId, {
     plan: pro ? "pro" : "free", planExpiresAt: pro ? new Date(Date.now() + (expired ? -10 : 30) * DAY) : null, aiReplyCredits: balance,
   });
   const pr = await request(app).post("/api/v1/properties").set("Authorization", `Bearer ${token}`).send({ name: "Osu Shop" });
+  assert.equal(pr.status, 201, `world(): create property failed: ${pr.status} ${pr.text}`); // diagnostic for the known flake
   const property = pr.body.data.property;
   if (enabled) await M.Property().findByIdAndUpdate(property._id, { "settings.aiAutoReply.enabled": true });
   if (knowledge) await request(app).post(`/api/v1/properties/${property._id}/knowledge/text`).set({ Authorization: `Bearer ${token}` }).send({ title: "FAQ", content: FAQ });
@@ -440,8 +442,8 @@ test("plenty of credits: no notice", async () => {
 
 test("the widget's REST history returns isAi/aiKind, so the AI label survives a reload; human replies stay unflagged", async () => {
   const w = await world({ balance: 2 });
-  const reg = await request(app).post("/api/v1/widget/visitor").send({ widgetId: w.widgetId, visitorId: w.visitor.visitorId });
-  const token = reg.body.data.visitorToken;
+  // A visitorId alone can't resume a session: mint the visitor's token the way the server would have.
+  const token = require("../src/middleware/visitor.middleware").generateVisitorToken(w.visitor.visitorId, String(w.property._id));
   await ask(w, "How long does shipping take?");
   await M.Message().create({ conversationId: w.convo._id, tenantId: w.tenantId, senderId: String(w.tenantId), senderType: "agent", content: "Human here" });
   const res = await request(app).get(`/api/v1/widget/conversations/${w.convo._id}/messages`).set("Authorization", `Bearer ${token}`).query({ widgetId: w.widgetId });

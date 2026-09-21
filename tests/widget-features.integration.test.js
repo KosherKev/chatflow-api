@@ -106,7 +106,7 @@ async function setupTenantPropertyVisitor() {
 // ─── F-16 — a visitor can have more than one active conversation ───────────
 
 test("F-16: a visitor can have two simultaneous pending conversations on the same property", async () => {
-  const { tenantId, propertyId, visitorIdStr } = await setupTenantPropertyVisitor();
+  const { tenantId, propertyId, visitorIdStr, visitorToken } = await setupTenantPropertyVisitor();
 
   const Visitor = require("../src/models/Visitor");
   const Conversation = require("../src/models/Conversation");
@@ -123,8 +123,8 @@ test("F-16: a visitor can have two simultaneous pending conversations on the sam
 
   const listRes = await request(app)
     .get("/api/v1/widget/conversations")
-    .set("Authorization", `Bearer ${(await setupTokenFor(visitor, propertyId))}`);
-  // (token above is a fresh one for the same visitor+property — see helper)
+    .set("Authorization", `Bearer ${(await setupTokenFor(visitor, propertyId, visitorToken))}`);
+  // (a re-issued token for the same visitor+property — see helper)
   assert.equal(listRes.status, 200);
   const ids = listRes.body.data.conversations.map((c) => c._id.toString());
   assert.ok(ids.includes(convoA._id.toString()), "list should include the first conversation");
@@ -132,13 +132,15 @@ test("F-16: a visitor can have two simultaneous pending conversations on the sam
 });
 
 // Re-mints a visitor token for an already-registered visitor by re-hitting
-// POST /widget/visitor with the same visitorId — mirrors how the widget
-// itself resumes identity across page loads.
-async function setupTokenFor(visitor, propertyId) {
+// POST /widget/visitor WITH the visitor's current token — mirrors how the widget
+// resumes identity across page loads. (A bare visitorId is deliberately not
+// enough any more: see tests/visitor-security.integration.test.js.)
+async function setupTokenFor(visitor, propertyId, currentToken) {
   const Property = require("../src/models/Property");
   const property = await Property.findById(propertyId).select("widgetId");
   const res = await request(app)
     .post("/api/v1/widget/visitor")
+    .set("Authorization", `Bearer ${currentToken}`)
     .send({ widgetId: property.widgetId, visitorId: visitor.visitorId });
   return res.body.data.visitorToken;
 }

@@ -841,8 +841,10 @@ Origin: https://yourwebsite.com   ← used for domain restriction check on pro p
 
 ### `POST /api/v1/widget/visitor`
 **Public — no auth required.**
-Creates a new visitor session or resumes an existing one using the `visitorId` from `localStorage`.
+Creates a new visitor session, or resumes one **when the caller presents the visitor token this server issued for it** (`Authorization: Bearer <visitorToken>`).
 Returns a `visitorToken` (30-day JWT) for all subsequent authenticated widget calls.
+
+> **Security (2026-09-21):** a `visitorId` is *not* a credential. A body `visitorId` is ignored; who you resume as is decided only by the signed token. Sending a `visitorId` without a valid token (or with one for another property) creates a brand-new visitor. An **expired** genuine token still resumes, for `VISITOR_RESUME_MAX_DAYS` (default 180) after it was issued: that is the widget's silent re-auth. Creating new visitors is limited per IP (`RATE_LIMIT_VISITOR_MAX`, default 100/hour → `429`); resuming is not counted. When a Pro property has domain restriction on, the request's `Origin`/`Referer` host must be the allowed domain or a subdomain of it, else `401` (same rule as `GET /widget/init` and the visitor socket).
 
 **Request Body**
 ```json
@@ -859,8 +861,8 @@ Returns a `visitorToken` (30-day JWT) for all subsequent authenticated widget ca
 }
 ```
 
-> `visitorId`, `metadata`, `browser`, `os`, `currentPage` are all optional.
-> If `visitorId` is omitted or not found in DB, a new visitor is created with a fresh UUID.
+> `visitorId`, `metadata`, `browser`, `os`, `currentPage` are all optional. `widgetId` must be a string (`400` otherwise); `browser` ≤ 300, `os` ≤ 100 chars; `currentPage` is kept only if it is an `http(s)` URL ≤ 2048 chars.
+> Without a valid token, a new visitor is always created with a **server-generated** id (`v_<uuid>`); the client can never choose one.
 > `metadata` allows tenants to pre-identify their logged-in users from their own platform.
 
 **Response `200`**

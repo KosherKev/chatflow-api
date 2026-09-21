@@ -1764,9 +1764,15 @@
         : undefined,
     };
 
+    // A visitorId alone can't resume a session (it isn't a credential): send the
+    // token the server issued for it. An expired token is still accepted for
+    // re-auth within the server's resume window.
+    var regHeaders = { "Content-Type": "application/json" };
+    if (state.visitorToken) regHeaders["Authorization"] = "Bearer " + state.visitorToken;
+
     fetch(API_BASE + "/api/v1/widget/visitor", {
       method:  "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: regHeaders,
       body:    JSON.stringify(body),
     })
       .then(function(r) { return r.json(); })

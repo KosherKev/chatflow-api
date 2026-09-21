@@ -9,6 +9,7 @@ const { generateVisitorId } = require("../utils/generators");
 const { generateVisitorToken } = require("../middleware/visitor.middleware");
 const { success, error, notFound, badRequest, unauthorized } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
+const vs = require("../utils/visitorSecurity");
 
 // ─── GET /widget/init/:widgetId ───────────────────────────────────────────────
 // Called by the snippet on page load. Returns widget config + online status.
@@ -22,16 +23,9 @@ const initWidget = async (req, res) => {
       return notFound(res, "Widget not found");
     }
 
-    // Domain restriction check (pro plan only)
-    if (
-      property.settings.domainRestrictionEnabled &&
-      property.domain
-    ) {
-      const origin = req.headers.origin || req.headers.referer || "";
-      const allowed = property.domain.replace(/^https?:\/\//, "").replace(/\/$/, "");
-      if (!origin.includes(allowed)) {
-        return unauthorized(res, "This widget is not authorized for this domain");
-      }
+    // Domain restriction (Pro): shared with /widget/visitor and the visitor socket.
+    if (!(await vs.originPermitted(property, { origin: req.headers.origin, referer: req.headers.referer }))) {
+      return unauthorized(res, "This widget is not authorized for this domain");
     }
 
     // Check if any agent is online for this tenant
@@ -95,49 +89,57 @@ const sanitizeVisitorMetadata = (m) => {
 
 const registerVisitor = async (req, res) => {
   try {
-    const { widgetId, visitorId: existingVisitorId, browser, os, currentPage } = req.body;
-    const metadata = sanitizeVisitorMetadata(req.body.metadata);
+    const { widgetId } = req.body || {};
+    const metadata = sanitizeVisitorMetadata(req.body?.metadata);
+    // Client-supplied fields are plain, bounded strings — never objects (operator
+    // injection such as {"$ne":null}), never unbounded, never javascript: URLs.
+    const browser = vs.cleanString(req.body?.browser, 300);
+    const os = vs.cleanString(req.body?.os, 100);
+    const currentPage = vs.cleanPageUrl(req.body?.currentPage);
 
-    if (!widgetId) return badRequest(res, "widgetId is required");
+    if (!vs.isWidgetId(widgetId)) return badRequest(res, "A valid widgetId is required");
 
     const property = await Property.findOne({ widgetId, isActive: true });
     if (!property) return notFound(res, "Widget not found");
 
-    let visitor;
-    let isReturning = false;
-
-    if (existingVisitorId) {
-      // Try to resume existing visitor session
-      visitor = await Visitor.findOne({
-        visitorId: existingVisitorId,
-        propertyId: property._id,
-      });
-      if (visitor) {
-        isReturning = true;
-        // Update last seen + any new page info
-        visitor.lastSeen = new Date();
-        if (currentPage) visitor.currentPage = currentPage;
-        if (browser)     visitor.browser = browser;
-        if (os)          visitor.os = os;
-        // Merge metadata if tenant pre-filled it (e.g. logged-in user)
-        if (metadata.name)  visitor.metadata.name  = metadata.name;
-        if (metadata.email) visitor.metadata.email = metadata.email;
-        if (metadata.phone) visitor.metadata.phone = metadata.phone;
-        await visitor.save();
-      }
+    if (!(await vs.originPermitted(property, { origin: req.headers.origin, referer: req.headers.referer }))) {
+      return unauthorized(res, "This widget is not authorized for this domain");
     }
 
-    if (!visitor) {
-      // New visitor — generate a fresh visitorId
-      const newVisitorId = existingVisitorId || generateVisitorId();
+    // A visitorId is NOT a credential. A session resumes only with the visitor
+    // token this server signed for it (Authorization: Bearer …); the body's
+    // visitorId is ignored. Anyone presenting only an id gets a brand-new visitor.
+    let visitor = null;
+    let isReturning = false;
+    const proof = vs.readResumeProof(req);
+    if (proof && proof.propertyId === property._id.toString()) {
+      visitor = await Visitor.findOne({ visitorId: proof.visitorId, propertyId: property._id });
+    }
+
+    if (visitor) {
+      isReturning = true;
+      visitor.lastSeen = new Date();
+      if (currentPage) visitor.currentPage = currentPage;
+      if (browser)     visitor.browser = browser;
+      if (os)          visitor.os = os;
+      // Merge metadata if tenant pre-filled it (e.g. logged-in user)
+      if (metadata.name)  visitor.metadata.name  = metadata.name;
+      if (metadata.email) visitor.metadata.email = metadata.email;
+      if (metadata.phone) visitor.metadata.phone = metadata.phone;
+      await visitor.save();
+    } else {
+      // Creating rows is the abusable part of this public endpoint: limit it per IP
+      // (resuming with a valid token is not counted).
+      if (!(await vs.allowNewVisitor(req, res))) return; // 429 already sent
+      // The server picks the id; a client can never choose (or squat) one.
       visitor = await Visitor.create({
-        visitorId:  newVisitorId,
+        visitorId:  generateVisitorId(),
         propertyId: property._id,
         tenantId:   property.tenantId,
         metadata:   metadata,
-        browser:    browser || null,
-        os:         os || null,
-        currentPage: currentPage || null,
+        browser,
+        os,
+        currentPage,
       });
     }
 

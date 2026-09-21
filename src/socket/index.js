@@ -3,6 +3,8 @@ const jwt = require("jsonwebtoken");
 const Agent = require("../models/Agent");
 const Tenant = require("../models/Tenant");
 const Conversation = require("../models/Conversation");
+const Property = require("../models/Property");
+const { isObjectIdString, originPermitted } = require("../utils/visitorSecurity");
 const visitorHandler = require("./handlers/visitor.handler");
 const agentHandler = require("./handlers/agent.handler");
 const { tenantRoom, conversationRoom } = require("./rooms");
@@ -48,6 +50,16 @@ const initSocket = (httpServer) => {
       const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
 
       if (decoded.type === "visitor") {
+        // The property's domain restriction (Pro) applies to the socket exactly as it
+        // does to /widget/init and /widget/visitor — otherwise a restricted widget's
+        // token would work from any site. Same Origin/Referer rule, same plan gating.
+        if (!isObjectIdString(decoded.propertyId)) return next(new Error("Invalid token"));
+        const property = await Property.findById(decoded.propertyId).select("tenantId domain isActive settings.domainRestrictionEnabled");
+        if (!property || !property.isActive) return next(new Error("Widget not found"));
+        const h = socket.handshake.headers || {};
+        if (!(await originPermitted(property, { origin: h.origin, referer: h.referer }))) {
+          return next(new Error("This widget is not authorized for this domain"));
+        }
         // Visitor socket
         socket.socketType = "visitor";
         socket.visitorId = decoded.visitorId;

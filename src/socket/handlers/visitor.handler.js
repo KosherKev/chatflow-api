@@ -9,6 +9,7 @@ const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
 const { isWithinOperatingHours } = require("../../utils/operatingHours");
 const aiReply = require("../../services/aiReply.orchestrator");
+const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -19,21 +20,33 @@ const aiReply = require("../../services/aiReply.orchestrator");
  * After auth the socket is identified by socket.visitorId and socket.propertyId
  */
 const visitorHandler = (io, socket) => {
+  // Every event below names a conversation. NONE of them may act on a room or
+  // document the visitor doesn't own: a visitor token is only proof of THIS
+  // visitor. Ownership is checked once per conversation and remembered for the
+  // life of the socket (ownership never changes), so per-keystroke events stay cheap.
+  const owned = new Set();
+  let visitorDocId = null;
+  const ownsConversation = async (conversationId) => {
+    if (!isObjectIdString(conversationId)) return false; // rejects {$ne:null}, arrays, numbers
+    if (owned.has(conversationId)) return true;
+    if (!visitorDocId) {
+      const v = await Visitor.findOne({ visitorId: socket.visitorId }).select("_id");
+      if (!v) return false;
+      visitorDocId = v._id;
+    }
+    const convo = await Conversation.findOne({ _id: conversationId, visitorId: visitorDocId }).select("_id");
+    if (!convo) return false;
+    owned.add(conversationId);
+    return true;
+  };
+
   // ── visitor:join ────────────────────────────────────────────────────────────
   // Visitor joins (or creates) their conversation room.
   // Payload: { conversationId? } — optional if resuming
   socket.on("visitor:join", async ({ conversationId } = {}) => {
     try {
       if (conversationId) {
-        // Verify this conversation belongs to the visitor
-        const visitor = await Visitor.findOne({ visitorId: socket.visitorId });
-        if (!visitor) return;
-
-        const convo = await Conversation.findOne({
-          _id: conversationId,
-          visitorId: visitor._id,
-        });
-        if (!convo) return;
+        if (!(await ownsConversation(conversationId))) return;
 
         socket.join(conversationRoom(conversationId));
         socket.currentConversationId = conversationId;
@@ -57,10 +70,14 @@ const visitorHandler = (io, socket) => {
   // Payload: { content, widgetId, conversationId? }
   socket.on("visitor:message", async ({ content, widgetId, conversationId }) => {
     try {
-      if (!content?.trim()) return;
+      if (typeof content !== "string" || !content.trim()) return;
+      if (!isWidgetId(widgetId)) return;
+      if (conversationId !== undefined && conversationId !== null && !isObjectIdString(conversationId)) return;
 
       const property = await Property.findOne({ widgetId, isActive: true });
       if (!property) return;
+      // The token was issued for one property; it can't be used to post to another.
+      if (socket.propertyId && String(property._id) !== String(socket.propertyId)) return;
 
       const visitor = await Visitor.findOne({
         visitorId: socket.visitorId,
@@ -284,18 +301,22 @@ const visitorHandler = (io, socket) => {
 
   // ── visitor:typing ───────────────────────────────────────────────────────────
   // Payload: { conversationId, isTyping }
-  socket.on("visitor:typing", ({ conversationId, isTyping }) => {
-    if (!conversationId) return;
-    socket.to(conversationRoom(conversationId)).emit("visitor:typing", {
-      conversationId,
-      isTyping: !!isTyping,
-    });
+  socket.on("visitor:typing", async ({ conversationId, isTyping } = {}) => {
+    try {
+      if (!(await ownsConversation(conversationId))) return;
+      socket.to(conversationRoom(conversationId)).emit("visitor:typing", {
+        conversationId,
+        isTyping: !!isTyping,
+      });
+    } catch (err) {
+      console.error("visitor:typing error", err.message);
+    }
   });
 
   // Panel open → broadcast visitor:online
-  socket.on("visitor:panel_open", async ({ conversationId }) => {
+  socket.on("visitor:panel_open", async ({ conversationId } = {}) => {
     try {
-      if (!conversationId) return;
+      if (!(await ownsConversation(conversationId))) return;
       socket.join(conversationRoom(conversationId));
       io.to(conversationRoom(conversationId)).emit("visitor:online", {
         conversationId,
@@ -307,9 +328,9 @@ const visitorHandler = (io, socket) => {
   });
 
   // Panel close → broadcast visitor:offline
-  socket.on("visitor:panel_close", async ({ conversationId }) => {
+  socket.on("visitor:panel_close", async ({ conversationId } = {}) => {
     try {
-      if (!conversationId) return;
+      if (!(await ownsConversation(conversationId))) return;
       io.to(conversationRoom(conversationId)).emit("visitor:offline", {
         conversationId,
         visitorId: socket.visitorId,
@@ -322,9 +343,9 @@ const visitorHandler = (io, socket) => {
   // ── visitor:read ─────────────────────────────────────────────────────────────
   // Visitor has read messages — reset unread counter
   // Payload: { conversationId }
-  socket.on("visitor:read", async ({ conversationId }) => {
+  socket.on("visitor:read", async ({ conversationId } = {}) => {
     try {
-      if (!conversationId) return;
+      if (!(await ownsConversation(conversationId))) return;
 
       await Message.updateMany(
         { conversationId, senderType: "agent", isRead: false },
@@ -350,7 +371,7 @@ const visitorHandler = (io, socket) => {
   // Payload: { conversationId }
   socket.on("visitor:close", async ({ conversationId } = {}) => {
     try {
-      if (!conversationId) return;
+      if (!isObjectIdString(conversationId)) return;
 
       const visitor = await Visitor.findOne({ visitorId: socket.visitorId });
       if (!visitor) return;
