@@ -43,6 +43,7 @@
   var LS_VISITOR_TOKEN = "cf_vt_"  + WIDGET_ID;
   var LS_CONV_ID       = "cf_cid_" + WIDGET_ID;
   var LS_LAST_MSG_TS   = "cf_lts_" + WIDGET_ID;
+  var LS_PRECHAT       = "cf_pre_" + WIDGET_ID;   // pre-chat form submitted/skipped (audit F-20)
   var LS_UNREAD_SYNC   = "cf_unr_" + WIDGET_ID; // cross-tab unread sync (audit F-21)
 
   function lsGet(k)    { try { return localStorage.getItem(k); }    catch(e) { return null; } }
@@ -70,6 +71,9 @@
     agentTypingTimer: null,
     typingTimer:    null,
     unread:         0,
+    // True while the pre-chat identity card is showing and the input row is
+    // hidden behind it (audit F-20).
+    prechatPending: false,
     config:         null,
     socket:         null,
     messages:       [],
@@ -221,6 +225,18 @@
 
     /* ── Welcome message ── */
     "#cf-welcome { text-align: center; padding: 20px 20px 12px; }",
+    /* ── Pre-chat identity card (audit F-20) ── */
+    "#cf-prechat { display: none; text-align: left; margin: 16px 4px 4px; padding: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; }",
+    "#cf-prechat.cf-show { display: block; animation: cf-pop .2s ease; }",
+    "#cf-prechat h4 { margin: 0 0 4px; font-size: 13.5px; color: #1e293b; }",
+    "#cf-prechat p.cf-pre-sub { margin: 0 0 10px !important; max-width: none !important; font-size: 12px !important; color: #94a3b8 !important; }",
+    "#cf-prechat input { width: 100%; margin: 0 0 8px; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 13.5px; outline: none; background: #f8fafc; color: #0f172a; }",
+    "#cf-prechat input:focus { border-color: currentColor; background: #fff; }",
+    "#cf-prechat .cf-pre-actions { display: flex; gap: 8px; align-items: center; }",
+    "#cf-prechat .cf-pre-go { flex: 1; padding: 9px 12px; border: none; border-radius: 10px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }",
+    "#cf-prechat .cf-pre-go:disabled { opacity: .5; cursor: not-allowed; }",
+    "#cf-prechat .cf-pre-skip { padding: 9px 10px; border: none; background: transparent; color: #64748b; font-size: 12.5px; cursor: pointer; }",
+    "#cf-prechat .cf-pre-err { color: #b91c1c; font-size: 12px; margin: 0 0 8px; min-height: 0; }",
     "#cf-welcome-icon { font-size: 36px; margin-bottom: 10px; }",
     "#cf-welcome p { font-size: 14px; color: #64748b; line-height: 1.6; max-width: 260px; margin: 0 auto; }",
 
@@ -471,6 +487,23 @@
       el("div", { id: "cf-welcome-icon", html: "👋" }),
       el("p", { html: config.settings.welcomeMessage || "Hi there! How can we help?" }),
     ]);
+    // Pre-chat identity card (audit F-20) lives inside the welcome block so it
+    // shows/hides/re-appears together with it (clearMessages re-inserts the
+    // welcome node whenever a fresh thread is shown).
+    var preName  = el("input", { type: "text", id: "cf-pre-name", placeholder: "Your name (optional)", maxlength: "100", autocomplete: "name" });
+    var preEmail = el("input", { type: "email", id: "cf-pre-email", placeholder: "Email — so we can follow up", maxlength: "254", autocomplete: "email" });
+    var preErr   = el("div", { class: "cf-pre-err" });
+    var preGo    = el("button", { type: "button", class: "cf-pre-go", style: "background:" + color });
+    preGo.textContent = "Start chat";
+    var preSkip  = el("button", { type: "button", class: "cf-pre-skip" });
+    preSkip.textContent = "Skip";
+    var prechatEl = el("div", { id: "cf-prechat", style: "color:" + color }, [
+      el("h4", { html: "Before we start" }),
+      el("p", { class: "cf-pre-sub", html: "Leave your details so we can reach you if you get disconnected." }),
+      preName, preEmail, preErr,
+      el("div", { class: "cf-pre-actions" }, [preGo, preSkip]),
+    ]);
+    welcomeEl.appendChild(prechatEl);
     messagesEl.appendChild(welcomeEl);
     messagesEl.appendChild(typingEl);
 
@@ -611,6 +644,7 @@
              menuHistory: menuItemHistory, menuNewChat: menuItemNewChat,
              menuEndChat: menuItemEndChat, menuReport: menuItemReport,
              inputRow: inputRow, closedBanner: closedBanner, closedNewChatBtn: closedBannerBtn,
+             prechat: prechatEl, preName: preName, preEmail: preEmail, preErr: preErr, preGo: preGo, preSkip: preSkip,
              convList: convListEl, reportView: reportView,
              reportTextarea: reportTextarea, reportSubmit: reportSubmitBtn,
              reportCancel: reportCancelBtn, reportStatus: reportStatusEl };
@@ -971,7 +1005,46 @@
       // than unconditionally re-enabling — being closed and being outside
       // operating hours are independent reasons the input can be disabled.
       _updateOperatingHoursUI(dom);
+      if (state.prechatPending) dom.inputRow.classList.add("cf-view-hidden");
     }
+  }
+
+  // ── Pre-chat identity capture (audit F-20) ──────────────────────────────────
+  function _setPrechat(dom, pending) {
+    state.prechatPending = pending;
+    dom.prechat.classList.toggle("cf-show", pending);
+    if (pending) dom.inputRow.classList.add("cf-view-hidden");
+    else _setClosedBanner(dom, state.isCurrentClosed);
+  }
+
+  function _finishPrechat(dom) {
+    lsSet(LS_PRECHAT, "1");
+    _setPrechat(dom, false);
+    setTimeout(function() { dom.input.focus(); }, 50);
+  }
+
+  function submitPrechat(dom) {
+    var name  = dom.preName.value.trim();
+    var email = dom.preEmail.value.trim();
+    if (!name && !email) { _finishPrechat(dom); return; }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      dom.preErr.textContent = "Please enter a valid email address, or skip.";
+      return;
+    }
+    dom.preErr.textContent = "";
+    dom.preGo.disabled = true;
+    var metadata = {};
+    if (name)  metadata.name  = name;
+    if (email) metadata.email = email;
+    // Re-hit the (idempotent) registration endpoint, which merges metadata
+    // into the existing visitor. A failure must never block the chat itself.
+    fetch(API_BASE + "/api/v1/widget/visitor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ widgetId: WIDGET_ID, visitorId: state.visitorId, metadata: metadata }),
+    })
+      .catch(function() {})
+      .then(function() { dom.preGo.disabled = false; _finishPrechat(dom); });
   }
 
   function _relativeTime(ts) {
@@ -1549,6 +1622,13 @@
       }, 2000);
     });
 
+    // Pre-chat identity card (audit F-20)
+    dom.preGo.addEventListener("click", function() { submitPrechat(dom); });
+    dom.preSkip.addEventListener("click", function() { _finishPrechat(dom); });
+    [dom.preName, dom.preEmail].forEach(function(inp) {
+      inp.addEventListener("keydown", function(e) { if (e.key === "Enter") { e.preventDefault(); submitPrechat(dom); } });
+    });
+
     // Cross-tab unread sync (audit F-21): another tab of the same site
     // changed the unread count (e.g. the visitor read the message there).
     window.addEventListener("storage", function(e) {
@@ -1619,9 +1699,13 @@
       visitorId: state.visitorId || undefined,
       currentPage: window.location.href,
       browser: navigator.userAgent,
-      name: cfg.visitor ? cfg.visitor.name : undefined,
-      email: cfg.visitor ? cfg.visitor.email : undefined,
-      metadata: cfg.visitor ? cfg.visitor.metadata : undefined,
+      // The server only reads `metadata` — name/email given at the top level
+      // of cfg.visitor used to be silently dropped, so fold them in here.
+      metadata: cfg.visitor
+        ? Object.assign({}, cfg.visitor.metadata,
+            cfg.visitor.name  ? { name:  cfg.visitor.name }  : null,
+            cfg.visitor.email ? { email: cfg.visitor.email } : null)
+        : undefined,
     };
 
     fetch(API_BASE + "/api/v1/widget/visitor", {
@@ -1685,10 +1769,19 @@
         if (state.unread > 0) updateBadge(dom, state.unread);
 
         // 3. Register visitor (or resume session)
-        registerVisitor(state.config, function(err) {
+        registerVisitor(state.config, function(err, reg) {
           if (err) {
             console.warn("[ChatFlow] Visitor registration failed:", err.message);
             return;
+          }
+
+          // Pre-chat identity card: only for a visitor we know nothing about
+          // and who hasn't chatted yet; once per visitor; tenants can opt out
+          // with ChatFlowConfig.prechatForm = false (audit F-20).
+          var md = (reg && reg.visitor && reg.visitor.metadata) || {};
+          if (cfg.prechatForm !== false && !reg.existingConversation &&
+              !md.name && !md.email && !lsGet(LS_PRECHAT)) {
+            _setPrechat(dom, true);
           }
 
           // 4. Load Socket.IO then connect

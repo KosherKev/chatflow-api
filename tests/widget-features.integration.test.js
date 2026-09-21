@@ -254,3 +254,35 @@ test("F-15: POST /widget/report rejects an empty message", async () => {
 
   assert.equal(res.status, 400);
 });
+
+// ─── F-20 — pre-chat identity capture: metadata merge + sanitisation ────────
+
+test("F-20: re-registering an existing visitor merges name/email into metadata", async () => {
+  const { widgetId, visitorIdStr } = await setupTenantPropertyVisitor();
+
+  const res = await request(app)
+    .post("/api/v1/widget/visitor")
+    .send({ widgetId, visitorId: visitorIdStr, metadata: { name: "  Ama Mensah ", email: "ama@example.test" } });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.visitor.metadata.name, "Ama Mensah");
+  assert.equal(res.body.data.visitor.metadata.email, "ama@example.test");
+});
+
+test("F-20: invalid email, non-string and oversize metadata are dropped/clamped", async () => {
+  const { widgetId, visitorIdStr } = await setupTenantPropertyVisitor();
+
+  const res = await request(app)
+    .post("/api/v1/widget/visitor")
+    .send({
+      widgetId,
+      visitorId: visitorIdStr,
+      metadata: { name: "x".repeat(500), email: "not-an-email", phone: { $ne: null } },
+    });
+
+  assert.equal(res.status, 200);
+  const md = res.body.data.visitor.metadata;
+  assert.equal(md.name.length, 100);
+  assert.ok(!md.email, "invalid email must not be stored");
+  assert.ok(!md.phone, "non-string phone must not be stored");
+});

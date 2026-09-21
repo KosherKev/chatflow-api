@@ -70,9 +70,25 @@ const initWidget = async (req, res) => {
 // Called by snippet after init. Creates or resumes a visitor session.
 // Returns a visitorToken the snippet uses for all subsequent authenticated calls.
 
+// Visitor-supplied identity (audit F-20) goes straight into the Visitor
+// document, so accept only short plain strings and a plausible email.
+const sanitizeVisitorMetadata = (m) => {
+  const out = {};
+  if (!m || typeof m !== "object") return out;
+  const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+  const name = str(m.name, 100);
+  const email = str(m.email, 254);
+  const phone = str(m.phone, 32);
+  if (name) out.name = name;
+  if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) out.email = email;
+  if (phone) out.phone = phone;
+  return out;
+};
+
 const registerVisitor = async (req, res) => {
   try {
-    const { widgetId, visitorId: existingVisitorId, metadata, browser, os, currentPage } = req.body;
+    const { widgetId, visitorId: existingVisitorId, browser, os, currentPage } = req.body;
+    const metadata = sanitizeVisitorMetadata(req.body.metadata);
 
     if (!widgetId) return badRequest(res, "widgetId is required");
 
@@ -96,11 +112,9 @@ const registerVisitor = async (req, res) => {
         if (browser)     visitor.browser = browser;
         if (os)          visitor.os = os;
         // Merge metadata if tenant pre-filled it (e.g. logged-in user)
-        if (metadata) {
-          if (metadata.name)  visitor.metadata.name  = metadata.name;
-          if (metadata.email) visitor.metadata.email = metadata.email;
-          if (metadata.phone) visitor.metadata.phone = metadata.phone;
-        }
+        if (metadata.name)  visitor.metadata.name  = metadata.name;
+        if (metadata.email) visitor.metadata.email = metadata.email;
+        if (metadata.phone) visitor.metadata.phone = metadata.phone;
         await visitor.save();
       }
     }
@@ -112,7 +126,7 @@ const registerVisitor = async (req, res) => {
         visitorId:  newVisitorId,
         propertyId: property._id,
         tenantId:   property.tenantId,
-        metadata:   metadata || {},
+        metadata:   metadata,
         browser:    browser || null,
         os:         os || null,
         currentPage: currentPage || null,
