@@ -49,10 +49,19 @@ app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
 
 // ─── Static Files (Widget Snippet) ───────────────────────────────────────────
 // No-cache headers so widget updates are picked up immediately by browsers/CDNs
+//
+// The widget script is embedded on ARBITRARY customer sites, and the snippet loads it
+// with `crossorigin="anonymous"` (CORS mode). So this public, credential-less asset
+// must be readable cross-origin: Access-Control-Allow-Origin: * (safe — no cookies or
+// secrets involved, it's the same file every visitor downloads anyway) and
+// Cross-Origin-Resource-Policy: cross-origin, overriding Helmet's default of
+// same-origin, which otherwise blocks the load even without CORS mode.
 app.use("/widget", (req, res, next) => {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("Expires", "0");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   next();
 }, express.static("public/widget"));
 

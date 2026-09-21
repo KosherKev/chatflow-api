@@ -23,10 +23,16 @@ const getIO = () => _io;
  */
 const initSocket = (httpServer) => {
   const io = new Server(httpServer, {
+    // Visitor sockets connect from ANY customer site (the widget is embeddable
+    // anywhere), so the long-polling fallback needs CORS open to any origin —
+    // restricting it to CLIENT_URL broke polling on customer domains. Same
+    // rationale as openCors for /api/v1/widget: authentication is a Bearer token in
+    // the handshake `auth`, never a cookie, so no ambient credential is exposed
+    // (hence credentials: false). Every connection still needs a valid token.
     cors: {
-      origin: process.env.CLIENT_URL || "*",
+      origin: true,
       methods: ["GET", "POST"],
-      credentials: true,
+      credentials: false,
     },
     pingInterval: 25000,
     pingTimeout: 60000,
