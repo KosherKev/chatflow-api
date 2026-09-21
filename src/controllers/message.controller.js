@@ -4,6 +4,7 @@ const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 const { getIO } = require("../socket");
+const { checkAgentAssignable } = require("../services/agentScope.service");
 const { conversationRoom, tenantRoom } = require("../socket/rooms");
 
 // helper
@@ -60,6 +61,16 @@ const sendMessage = async (req, res) => {
 
       senderId = agentId ? agentId.toString() : "system";
       senderType = "agent";
+
+      // A scoped agent's first reply would auto-assign them — block it, visibly (audit F-22).
+      if (agentId && conversation.status === "pending") {
+        const check = await checkAgentAssignable({
+          agentId, tenantId, propertyId: conversation.propertyId,
+        });
+        if (!check.ok) {
+          return res.status(check.status).json({ status: "error", code: check.code, message: check.message });
+        }
+      }
 
       // First agent reply — open the conversation and assign
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };

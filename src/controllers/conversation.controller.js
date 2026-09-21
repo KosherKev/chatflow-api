@@ -3,6 +3,7 @@ const Message = require("../models/Message");
 const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
 const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
+const { checkAgentAssignable } = require("../services/agentScope.service");
 
 // helper — resolve tenantId from req
 const resolveTenantId = (req) =>
@@ -130,9 +131,14 @@ const assignConversation = async (req, res) => {
 
     if (!agentId) return badRequest(res, "agentId is required");
 
-    // Verify the agent belongs to this tenant
-    const agent = await Agent.findOne({ _id: agentId, tenantId, status: "active" });
-    if (!agent) return notFound(res, "Agent not found or not active");
+    // Verify the agent belongs to this tenant and (Pro) is scoped to this
+    // conversation's property (audit F-22).
+    const target = await Conversation.findOne({ _id: conversationId, tenantId }).select("propertyId");
+    if (!target) return notFound(res, "Conversation not found");
+    const check = await checkAgentAssignable({ agentId, tenantId, propertyId: target.propertyId });
+    if (!check.ok) {
+      return res.status(check.status).json({ status: "error", code: check.code, message: check.message });
+    }
 
     // Build the match query:
     // By default only assign if unassigned (prevents race conditions).

@@ -196,6 +196,37 @@ const updateAgent = async (req, res) => {
   }
 };
 
+// ─── Set Agent Property Scope (audit F-22, Pro) ───────────────────────────────
+// PUT /agents/:agentId/properties  { propertyIds: [id, ...] }  ([] = all properties)
+
+const setAgentProperties = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const { agentId } = req.params;
+    const { propertyIds } = req.body;
+
+    if (!Array.isArray(propertyIds)) return badRequest(res, "propertyIds must be an array");
+
+    const agent = await Agent.findOne({ _id: agentId, tenantId });
+    if (!agent) return notFound(res, "Agent not found");
+    if (agent.role === "owner") return forbidden(res, "Cannot scope the owner agent");
+
+    const unique = [...new Set(propertyIds.map(String))];
+    const Property = require("../models/Property");
+    const valid = await Property.countDocuments({ _id: { $in: unique }, tenantId, isActive: true });
+    if (valid !== unique.length) {
+      return badRequest(res, "One or more properties were not found on your account");
+    }
+
+    agent.propertyIds = unique;
+    await agent.save();
+    return success(res, { agent: agent.toSafeObject() }, "Agent property scope updated");
+  } catch (err) {
+    console.error("setAgentProperties error:", err);
+    return error(res);
+  }
+};
+
 // ─── Remove Agent ─────────────────────────────────────────────────────────────
 
 const removeAgent = async (req, res) => {
@@ -330,6 +361,7 @@ const unregisterFcmToken = async (req, res) => {
 // ─── Module exports ───────────────────────────────────────────────────────────
 
 module.exports = {
+  setAgentProperties,
   listAgents,
   getAgent,
   inviteAgent,

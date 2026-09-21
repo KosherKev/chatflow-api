@@ -3,7 +3,7 @@ const router = express.Router();
 const { body } = require("express-validator");
 const agentController = require("../controllers/agent.controller");
 const { protect, restrictTo } = require("../middleware/auth.middleware");
-const { checkAgentLimit } = require("../middleware/plan.middleware");
+const { checkAgentLimit, requirePro } = require("../middleware/plan.middleware");
 const { authLimiter } = require("../middleware/rateLimiter");
 
 // ─── Public route (no auth needed) ───────────────────────────────────────────
@@ -82,6 +82,14 @@ router.put(
       .withMessage("Role must be admin or agent"),
   ],
   agentController.updateAgent
+);
+
+// PUT /api/v1/agents/:agentId/properties — scope an agent to properties (Pro, audit F-22)
+router.put(
+  "/:agentId/properties",
+  restrictTo("owner", "admin"),
+  requirePro,
+  agentController.setAgentProperties
 );
 
 // DELETE /api/v1/agents/:agentId

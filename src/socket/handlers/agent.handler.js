@@ -4,6 +4,7 @@ const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
+const { checkAgentAssignable } = require("../../services/agentScope.service");
 
 /**
  * Handles all socket events from the dashboard / mobile app (agent side).
@@ -115,6 +116,19 @@ const agentHandler = (io, socket) => {
       });
       if (!convo) return;
 
+      // A scoped agent's first reply would auto-assign them — block it, visibly (audit F-22).
+      if (convo.status === "pending") {
+        const check = await checkAgentAssignable({
+          agentId: socket.agentId, tenantId: socket.tenantId, propertyId: convo.propertyId,
+        });
+        if (!check.ok) {
+          socket.emit("conversation:assign_failed", {
+            conversationId, code: check.code, reason: check.message,
+          });
+          return;
+        }
+      }
+
       // If conversation was pending, first agent reply opens it
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
       if (convo.status === "pending") {
@@ -208,6 +222,20 @@ const agentHandler = (io, socket) => {
   socket.on("agent:assign", async ({ conversationId, assignToAgentId }) => {
     try {
       const targetAgentId = assignToAgentId || socket.agentId;
+
+      // Target must be an active agent of this tenant and (Pro) scoped to the
+      // conversation's property (audit F-22). Tell the caller why if not.
+      const target = await Conversation.findOne({ _id: conversationId, tenantId: socket.tenantId }).select("propertyId");
+      if (!target) return;
+      const check = await checkAgentAssignable({
+        agentId: targetAgentId, tenantId: socket.tenantId, propertyId: target.propertyId,
+      });
+      if (!check.ok) {
+        socket.emit("conversation:assign_failed", {
+          conversationId, code: check.code, reason: check.message,
+        });
+        return;
+      }
 
       // Use findOneAndUpdate with condition to prevent race condition
       // Only assigns if currently unassigned

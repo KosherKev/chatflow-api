@@ -59,6 +59,13 @@ const agentSchema = new mongoose.Schema(
       default: null,
       select: false,
     },
+    // Properties this agent may be ASSIGNED conversations for (audit F-22,
+    // Pro plan). Empty = all properties. They can still view every property's
+    // conversations; see services/agentScope.service.js.
+    propertyIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Property" }],
+      default: [],
+    },
     tokenVersion: {
       type: Number,
       default: 0,
