@@ -274,6 +274,10 @@
     "  border: 1px solid #e9eef4 !important;",
     "  box-shadow: 0 1px 3px rgba(0,0,0,.06) !important; }",
 
+    /* "AI assistant" label above automated replies (isAi) */
+    ".cf-msg-label { font-size: 11px !important; font-weight: 600 !important; color: #64748b !important;",
+    "  margin: 0 0 3px 4px !important; letter-spacing: .01em !important; }",
+
     /* Hide time on non-last messages in a same-minute run (.cf-hide-time) */
     ".cf-msg.cf-hide-time .cf-msg-time { display: none !important; }",
 
@@ -780,6 +784,22 @@
   }
 
   // ── Render a message bubble ─────────────────────────────────────────────────
+  // Automated (AI) replies are stored as agent-side messages with isAi === true.
+  // Label them so visitors always know they are talking to an assistant, not a
+  // person. The text is set with textContent (never HTML).
+  function _isAiMessage(msg) {
+    return !!msg && msg.senderType !== "visitor" && msg.isAi === true;
+  }
+  function _msgClass(msg, isVisitor) {
+    return "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") + (_isAiMessage(msg) ? " cf-ai" : "");
+  }
+  function _msgChildren(msg, bubble, timeEl) {
+    if (!_isAiMessage(msg)) return [bubble, timeEl];
+    var label = el("div", { class: "cf-msg-label" });
+    label.textContent = "AI assistant";
+    return [label, bubble, timeEl];
+  }
+
   function renderMessage(dom, msg, scroll) {
     // Remove welcome text once first message appears
     if (dom.welcome && dom.welcome.parentNode) {
@@ -824,7 +844,7 @@
       var timeEl = el("div", { class: "cf-msg-time" });
       timeEl.textContent = fmtTime(msg.createdAt || Date.now());
 
-      var msgAttrs = { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") };
+      var msgAttrs = { class: _msgClass(msg, isVisitor) };
       // Stamp the server _id (or a temp id for optimistic messages) so
       // _syncMessages can deduplicate — temp ids are prefixed "cf_temp_"
       var msgId = (msg._id || msg.id || msg._tempId || "").toString();
@@ -832,7 +852,7 @@
       // Stamp timestamp so renderMessageAtCorrectPosition can sort by time
       if (msg.createdAt) msgAttrs["data-ts"] = String(new Date(msg.createdAt).getTime());
 
-      var msgEl = el("div", msgAttrs, [bubble, timeEl]);
+      var msgEl = el("div", msgAttrs, _msgChildren(msg, bubble, timeEl));
       dom.messages.insertBefore(msgEl, typingEl);
       _updateTimestamps(dom, msgEl);
     }
@@ -903,10 +923,10 @@
     var timeEl = el("div", { class: "cf-msg-time" });
     timeEl.textContent = fmtTime(msg.createdAt);
     var msgId = (msg._id || msg.id || "").toString();
-    var msgAttrs = { class: "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") };
+    var msgAttrs = { class: _msgClass(msg, isVisitor) };
     if (msgId) msgAttrs["data-msg-id"] = msgId;
     msgAttrs["data-ts"] = String(ts);
-    var msgEl = el("div", msgAttrs, [bubble, timeEl]);
+    var msgEl = el("div", msgAttrs, _msgChildren(msg, bubble, timeEl));
     dom.messages.insertBefore(msgEl, insertBefore);
     _updateTimestamps(dom, msgEl);
     dom.messages.scrollTop = dom.messages.scrollHeight;

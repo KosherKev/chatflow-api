@@ -435,3 +435,22 @@ test("plenty of credits: no notice", async () => {
     assert.equal(calls.length, 0);
   });
 });
+
+// ─── widget label depends on this (A7) ──────────────────────────────────────
+
+test("the widget's REST history returns isAi/aiKind, so the AI label survives a reload; human replies stay unflagged", async () => {
+  const w = await world({ balance: 2 });
+  const reg = await request(app).post("/api/v1/widget/visitor").send({ widgetId: w.widgetId, visitorId: w.visitor.visitorId });
+  const token = reg.body.data.visitorToken;
+  await ask(w, "How long does shipping take?");
+  await M.Message().create({ conversationId: w.convo._id, tenantId: w.tenantId, senderId: String(w.tenantId), senderType: "agent", content: "Human here" });
+  const res = await request(app).get(`/api/v1/widget/conversations/${w.convo._id}/messages`).set("Authorization", `Bearer ${token}`).query({ widgetId: w.widgetId });
+  assert.equal(res.status, 200, res.text);
+  const msgs = res.body.data.messages;
+  const ai = msgs.filter((m) => m.isAi === true);
+  assert.equal(ai.length, 1);
+  assert.equal(ai[0].aiKind, "answer");
+  assert.equal(ai[0].aiUsage, undefined, "token usage is internal — not sent to visitors");
+  const human = msgs.find((m) => m.content === "Human here");
+  assert.ok(!human.isAi, "human replies are never labelled AI");
+});

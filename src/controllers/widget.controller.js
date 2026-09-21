@@ -246,7 +246,9 @@ const getConversationMessages = async (req, res) => {
       take = Math.max(0, end - skip);
     }
 
+    // aiUsage (token counts + model name) is internal bookkeeping, never sent to visitors.
     const messages = await Message.find(query)
+      .select("-aiUsage")
       .sort({ createdAt: 1 })
       .skip(skip)
       .limit(take);
