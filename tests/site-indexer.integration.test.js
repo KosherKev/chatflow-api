@@ -1,0 +1,409 @@
+/**
+ * AI auto-reply Phase A2 — website indexer: SSRF defences, robots.txt, crawl
+ * limits, extraction, background re-index with swap, rate limits, endpoint.
+ * Uses a local fixture website (tests/helpers/fixtureSite.js). Run with: npm test
+ */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+let MongoMemoryServer;
+try {
+  ({ MongoMemoryServer } = require("mongodb-memory-server"));
+} catch {
+  console.error(
+    "mongodb-memory-server not installed — run `npm install` (devDependencies) first."
+  );
+  process.exit(1);
+}
+
+const TEST_PORT = 58744;
+
+process.env.NODE_ENV = "development";
+process.env.PORT = String(TEST_PORT);
+process.env.CLIENT_URL = "http://allowed.example.test";
+process.env.JWT_ACCESS_SECRET = "test-access-secret-siteidx";
+process.env.JWT_REFRESH_SECRET = "test-refresh-secret-siteidx";
+process.env.JWT_ACCESS_EXPIRES = "15m";
+process.env.JWT_REFRESH_EXPIRES = "7d";
+process.env.APP_URL = `http://localhost:${TEST_PORT}`;
+process.env.APP_NAME = "ChatFlow";
+process.env.SUPER_ADMIN_TOKEN = "test-admin-token-0123456789";
+process.env.EMAIL_SERVICE_URL = "http://127.0.0.1:1"; // deliberately unreachable — fire-and-forget
+process.env.EMAIL_API_KEY = "test";
+process.env.TRUST_PROXY = "loopback";
+process.env.RATE_LIMIT_AUTH_WINDOW_MS = "60000";
+process.env.RATE_LIMIT_AUTH_MAX = "1000";
+process.env.RATE_LIMIT_GENERAL_WINDOW_MS = "60000";
+process.env.RATE_LIMIT_GENERAL_MAX = "1000";
+
+const { createFixtureSite } = require("./helpers/fixtureSite");
+
+let mongod, app, request, mongoose, site, PORT;
+const DAY = 24 * 60 * 60 * 1000;
+// Test-only allowance so the crawler may reach the fixture on 127.0.0.1. Passed as a
+// function argument — the production code never reads this from the environment.
+const local = () => ({ allowIps: ["127.0.0.1"], allowAnyPort: true, timeoutMs: 1500 });
+const domain = () => `http://127.0.0.1:${PORT}`;
+
+test.before(async () => {
+  site = createFixtureSite();
+  PORT = await site.start();
+  mongod = await MongoMemoryServer.create({ binary: { version: "6.0.14" } });
+  process.env.MONGO_URI = mongod.getUri("chatflow_siteidx_test");
+  ({ app } = require(path.join(__dirname, "..", "server.js")));
+  request = require("supertest");
+  mongoose = require("mongoose");
+  await new Promise((resolve, reject) => {
+    if (mongoose.connection.readyState === 1) return resolve();
+    mongoose.connection.once("connected", resolve);
+    mongoose.connection.once("error", reject);
+    setTimeout(() => reject(new Error("Mongo connection timed out")), 15000);
+  });
+  await new Promise((r) => setTimeout(r, 300));
+});
+test.after(async () => {
+  await mongoose.disconnect();
+  if (mongod) await mongod.stop();
+  await site.close();
+  setImmediate(() => process.exit(0));
+});
+test.beforeEach(() => { site.hits.length = 0; site.seenHeaders.length = 0; site.state.robots = "User-agent: *\nDisallow: /private\n"; site.state.robotsStatus = 200; site.state.failAbout = false; });
+
+const fetcher = () => require("../src/services/knowledge/safeFetch");
+const crawler = () => require("../src/services/knowledge/crawler");
+const indexer = () => require("../src/services/knowledge/siteIndexer");
+const Source = () => require("../src/models/KnowledgeSource");
+const Chunk = () => require("../src/models/KnowledgeChunk");
+
+// ─── SSRF: address and URL classification ──────────────────────────────────
+
+test("isBlockedIp refuses every non-public range and accepts ordinary public addresses", () => {
+  const { isBlockedIp } = fetcher();
+  const blocked = ["127.0.0.1", "127.255.255.254", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "198.18.0.1",
+    "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:a9fe:a9fe", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:7f00:1::", "2001:db8::1", "not-an-ip"];
+  const open = ["8.8.8.8", "1.1.1.1", "93.184.216.34", "172.32.0.1", "11.0.0.1", "2606:4700:4700::1111", "2a00:1450:4001::200e", "::ffff:8.8.8.8"];
+  for (const ip of blocked) assert.equal(isBlockedIp(ip), true, `${ip} should be blocked`);
+  for (const ip of open) assert.equal(isBlockedIp(ip), false, `${ip} should be allowed`);
+});
+
+test("assertPublicUrl refuses schemes, credentials, odd ports, internal names and every IP-literal disguise", () => {
+  const { assertPublicUrl, SsrfError } = fetcher();
+  for (const u of [
+    "file:///etc/passwd", "ftp://example.com/", "gopher://example.com/", "javascript:alert(1)", "data:text/html,hi",
+    "http://user:pw@example.com/", "http://example.com:22/", "http://example.com:6379/", "http://example.com:8080/",
+    "http://localhost/", "http://LOCALHOST:80/", "http://foo.localhost/", "http://db.internal/", "http://printer.local/",
+    "http://127.0.0.1/", "http://2130706433/", "http://0x7f000001/", "http://0x7f.1/", "http://017700000001/", "http://127.1/",
+    "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[fe80::1]/", "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.5/", "http://192.168.0.1/", "not a url", "",
+  ]) assert.throws(() => assertPublicUrl(u), SsrfError, u);
+  for (const u of ["https://example.com/", "http://example.com/", "https://www.example.com:443/page?q=1", "http://93.184.216.34/"]) assert.doesNotThrow(() => assertPublicUrl(u), u);
+});
+
+test("the safe DNS lookup rejects a host if ANY of its addresses is private, and validates on every lookup (rebinding)", async () => {
+  const { makeSafeLookup, SsrfError } = fetcher();
+  const lookupWith = (addrs) => makeSafeLookup({ dnsLookup: (h, o, cb) => cb(null, addrs) });
+  const call = (lk) => new Promise((resolve) => lk("victim.example", { all: true }, (err, a) => resolve({ err, a })));
+
+  assert.ok((await call(lookupWith([{ address: "93.184.216.34", family: 4 }]))).a, "public passes");
+  const mixed = await call(lookupWith([{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.5", family: 4 }]));
+  assert.ok(mixed.err instanceof SsrfError, "one bad address poisons the whole answer");
+
+  // Rebinding: first answer is public, the next (the connect-time lookup) is not.
+  let n = 0;
+  const rebinding = makeSafeLookup({ dnsLookup: (h, o, cb) => cb(null, n++ === 0 ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "127.0.0.1", family: 4 }]) });
+  assert.ok((await call(rebinding)).a);
+  assert.ok((await call(rebinding)).err instanceof SsrfError, "the second lookup is validated too");
+
+  // Allowlisting is exact-address only
+  const allowed = makeSafeLookup({ allowIps: ["127.0.0.1"], dnsLookup: (h, o, cb) => cb(null, [{ address: "127.0.0.1", family: 4 }]) });
+  assert.ok((await call(allowed)).a);
+  const notAllowed = makeSafeLookup({ allowIps: ["127.0.0.1"], dnsLookup: (h, o, cb) => cb(null, [{ address: "127.0.0.2", family: 4 }]) });
+  assert.ok((await call(notAllowed)).err instanceof SsrfError);
+});
+
+test("a hostname that resolves to a private address is refused before any connection is made", async () => {
+  const { safeGet, SsrfError } = fetcher();
+  const dnsLookup = (h, o, cb) => cb(null, [{ address: "127.0.0.1", family: 4 }]); // e.g. attacker.com -> 127.0.0.1
+  await assert.rejects(() => safeGet(`http://attacker.example/`, { dnsLookup, allowAnyPort: false }), SsrfError);
+  await assert.rejects(() => safeGet(`http://attacker.example:${PORT}/`, { dnsLookup, allowAnyPort: true }), SsrfError);
+  assert.equal(site.hits.length, 0, "the fixture was never contacted");
+});
+
+// ─── fetching: redirects, limits, hygiene ──────────────────────────────────
+
+test("redirects are re-validated: to the metadata IP (blocked), to another domain (refused), same-host (followed)", async () => {
+  const { safeGet, SsrfError } = fetcher();
+  await assert.rejects(() => safeGet(`${domain()}/evil-redirect`, local()), SsrfError);
+  await assert.rejects(() => safeGet(`${domain()}/cross-redirect`, local()), (e) => e.code === "CROSS_HOST_REDIRECT");
+  const ok = await safeGet(`${domain()}/redirect-to-about`, local());
+  assert.equal(ok.status, 200);
+  assert.match(ok.url, /\/about$/);
+});
+
+test("responses are size-capped and slow servers time out", async () => {
+  const { safeGet } = fetcher();
+  const big = await safeGet(`${domain()}/big`, { ...local(), maxBytes: 100 * 1024 });
+  assert.equal(big.truncated, true);
+  assert.ok(big.body.length <= 100 * 1024 + 70000, `stopped near the cap (${big.body.length})`);
+  const started = Date.now();
+  await assert.rejects(() => safeGet(`${domain()}/slow`, { ...local(), timeoutMs: 300 }), (e) => e.code === "TIMEOUT");
+  assert.ok(Date.now() - started < 3000);
+});
+
+test("requests carry no cookies/auth, ask for no compression, and identify themselves", async () => {
+  await fetcher().safeGet(`${domain()}/about`, local());
+  const h = site.seenHeaders[0];
+  assert.equal(h["accept-encoding"], "identity");
+  assert.match(h["user-agent"], /^ChatFlowBot\//);
+  assert.equal(h.cookie, undefined);
+  assert.equal(h.authorization, undefined);
+});
+
+// ─── extraction + robots ───────────────────────────────────────────────────
+
+test("extraction keeps headings/lists/description, drops nav/footer/scripts, and resolves links", () => {
+  const { extractPage } = crawler();
+  const e = extractPage(`<html><head><title>Osu Shop</title><meta name="description" content="Best shop in Osu"></head><body>
+    <nav>MENU HOME</nav><main><h1>About us</h1><p>We sell shoes.</p><ul><li>Open 9-6</li></ul><script>evil()</script>
+    <a href="/contact">C</a><a href="mailto:x@y.z">M</a><a href="#top">T</a><a href="javascript:void(0)">J</a><a href="https://other.test/x">O</a></main><footer>COPYRIGHT</footer></body></html>`, "https://x.test/a/b");
+  assert.equal(e.title, "Osu Shop");
+  assert.match(e.text, /^Best shop in Osu/);
+  assert.match(e.text, /# About us/);
+  assert.match(e.text, /- Open 9-6/);
+  for (const noise of ["MENU", "COPYRIGHT", "evil()"]) assert.ok(!e.text.includes(noise), `${noise} removed`);
+  assert.deepEqual(e.links, ["https://x.test/contact", "https://other.test/x"]);
+});
+
+test("robots.txt: rules are parsed with longest-match/Allow precedence and wildcards", () => {
+  const { parseRobots, robotsAllows } = crawler();
+  const rules = parseRobots("User-agent: *\nDisallow: /private\nAllow: /private/public\nDisallow: /*.pdf$\n\nUser-agent: ChatFlowBot\nDisallow: /nobots\n");
+  // our own group wins over "*"
+  assert.equal(robotsAllows(rules, "/nobots/x"), false);
+  assert.equal(robotsAllows(rules, "/private/x"), true, "the * group does not apply when a ChatFlowBot group exists");
+  const star = parseRobots("User-agent: *\nDisallow: /private\nAllow: /private/public\nDisallow: /*.pdf$");
+  for (const [p, want] of [["/", true], ["/about", true], ["/private/x", false], ["/private/public/y", true], ["/a.pdf", false], ["/a.pdf.html", true]]) assert.equal(robotsAllows(star, p), want, p);
+  assert.equal(robotsAllows(parseRobots("User-agent: *\nDisallow:"), "/anything"), true, "empty Disallow allows all");
+  assert.equal(robotsAllows(parseRobots("User-agent: *\nDisallow: /"), "/anything"), false);
+});
+
+// ─── crawling ──────────────────────────────────────────────────────────────
+
+test("crawl: follows same-site links to depth 2, skips traps, honours robots, stops on loops", async () => {
+  const { crawlSite } = crawler();
+  const r = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 30 } });
+  const urls = r.pages.map((p) => new URL(p.url).pathname);
+  for (const p of ["/", "/about", "/contact", "/loop", "/deep1", "/deep2"]) assert.ok(urls.includes(p), `${p} crawled`);
+  assert.ok(!urls.includes("/deep3"), "depth limit: /deep3 is 3 hops away");
+  assert.ok(!urls.includes("/dup"), "duplicate content skipped");
+  const fetched = new Set(site.hits.map((h) => h.split("?")[0]));
+  for (const forbidden of ["/private/secret", "/docs.pdf", "/deep3"]) assert.ok(!fetched.has(forbidden), `${forbidden} was never requested`);
+  assert.ok(!site.hits.some((h) => h.includes("?")), "query-string URLs are never followed");
+  assert.equal(new Set(site.hits.filter((h) => h === "/loop")).size, 1);
+  assert.ok(site.hits.filter((h) => h === "/").length === 1 && site.hits.filter((h) => h === "/loop").length === 1, "each page fetched once");
+  assert.ok(r.skipped.some((s) => /not a web page/.test(s.reason)), "text/plain skipped");
+  assert.ok(r.skipped.some((s) => /no readable text/.test(s.reason)), "JS-only page skipped");
+  assert.ok(!r.pages.some((p) => /COPYRIGHT|SCRIPT NOISE|MENU HOME/.test(p.text)), "boilerplate removed");
+});
+
+test("one huge page can't consume the knowledge budget: page text is capped", async () => {
+  const { crawlSite, LIMITS } = crawler();
+  const r = await crawlSite(domain(), { fetchOptions: local() });
+  const big = r.pages.find((p) => p.url.endsWith("/big"));
+  assert.ok(big, "the big page is still indexed, but truncated");
+  assert.ok(big.text.length <= LIMITS.maxCharsPerPage, `capped (${big.text.length})`);
+  assert.equal(r.truncated, true);
+});
+
+test("crawl limits: page cap, total-time cap, and the metadata-IP redirect is skipped without failing the crawl", async () => {
+  const { crawlSite } = crawler();
+  const capped = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 2 } });
+  assert.equal(capped.pages.length, 2);
+  assert.equal(capped.truncated, true);
+  const r = await crawlSite(domain(), { fetchOptions: local() });
+  assert.ok(r.skipped.some((s) => s.reason === "blocked address"), "/evil-redirect recorded as blocked");
+  assert.ok(r.pages.length >= 4);
+});
+
+test("robots.txt: disallow-all and an unreadable robots.txt stop the crawl; a 404 robots.txt allows it", async () => {
+  const { crawlSite } = crawler();
+  site.state.robots = "User-agent: *\nDisallow: /";
+  await assert.rejects(() => crawlSite(domain(), { fetchOptions: local() }), (e) => e.code === "ROBOTS_DISALLOWED");
+  site.state.robotsStatus = 500;
+  await assert.rejects(() => crawlSite(domain(), { fetchOptions: local() }), (e) => e.code === "ROBOTS_UNAVAILABLE");
+  site.state.robotsStatus = 404;
+  const ok = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 2 } });
+  assert.ok(ok.pages.length >= 1);
+});
+
+test("a bare domain is tried over https first and falls back to http; a site with no readable text fails clearly", async () => {
+  const { crawlSite } = crawler();
+  const r = await crawlSite(`127.0.0.1:${PORT}`, { fetchOptions: local(), limits: { maxPages: 1 } });
+  assert.match(r.startUrl, /^http:\/\//);
+  await assert.rejects(() => crawlSite(""), (e) => e.code === "NO_DOMAIN");
+});
+
+// ─── indexing job ──────────────────────────────────────────────────────────
+
+async function setup({ pro = true, domainValue = domain() } = {}) {
+  const Tenant = require("../src/models/Tenant");
+  const email = `own-${Date.now()}-${Math.random().toString(36).slice(2)}@example.test`;
+  const reg = await request(app).post("/api/v1/auth/register").send({ name: "Owner", email, password: "correcthorse1" });
+  const token = reg.body.data.accessToken;
+  const tenantId = reg.body.data.tenant._id;
+  if (pro) await Tenant.findByIdAndUpdate(tenantId, { plan: "pro", planExpiresAt: new Date(Date.now() + 30 * DAY) });
+  const r = await request(app).post("/api/v1/properties").set("Authorization", `Bearer ${token}`).send({ name: "Osu Shop", domain: domainValue });
+  const Property = require("../src/models/Property");
+  return { token, tenantId, property: await Property.findById(r.body.data.property._id) };
+}
+const auth = (t) => ({ Authorization: `Bearer ${t.token}` });
+
+test("re-index builds the site knowledge: chunks carry their page URL and are retrievable", async () => {
+  const t = await setup();
+  const { source, done } = await indexer().startReindex({ property: t.property, fetchOptions: local() });
+  assert.equal(source.status, "indexing");
+  await done;
+  const s = await Source().findById(source._id);
+  assert.equal(s.status, "ready");
+  assert.equal(s.error, null);
+  assert.ok(s.pagesIndexed >= 4);
+  assert.match(s.note, /^Indexed \d+ pages/);
+  const chunks = await Chunk().find({ sourceId: s._id });
+  assert.ok(chunks.length >= 4 && chunks.every((c) => /^Source page: http:\/\/127\.0\.0\.1:\d+\//.test(c.text)));
+
+  const { retrieve } = require("../src/services/knowledge/retrieve");
+  const hit = await retrieve(t.property._id, "how long does delivery to Accra take");
+  assert.match(hit[0].text, /2 to 3 days/);
+  assert.match(hit[0].text, /Source page: .*\/about/);
+  const contact = await retrieve(t.property._id, "what is your phone number");
+  assert.match(contact[0].text, /0244 000 000/);
+});
+
+test("re-index swaps generations: new content replaces old; a failed re-index keeps the old index live", async () => {
+  const t = await setup();
+  await (await indexer().startReindex({ property: t.property, fetchOptions: local() })).done;
+  const { retrieve } = require("../src/services/knowledge/retrieve");
+  assert.match((await retrieve(t.property._id, "delivery Accra"))[0].text, /2 to 3 days/);
+
+  await Source().updateOne({ propertyId: t.property._id, type: "site" }, { $set: { reindexAttempts: [] } });
+  site.state.aboutText = "We are a family-run shop in Osu. Delivery in Accra now takes one week.";
+  await (await indexer().startReindex({ property: t.property, fetchOptions: local() })).done;
+  const after = (await retrieve(t.property._id, "delivery Accra"))[0].text;
+  assert.match(after, /one week/);
+  assert.ok(!after.includes("2 to 3 days"));
+  assert.equal(await Chunk().countDocuments({ propertyId: t.property._id, text: /2 to 3 days/ }), 0, "old generation removed");
+
+  // Now the site becomes un-crawlable: robots forbids everything.
+  await Source().updateOne({ propertyId: t.property._id, type: "site" }, { $set: { reindexAttempts: [] } });
+  site.state.robots = "User-agent: *\nDisallow: /";
+  await (await indexer().startReindex({ property: t.property, fetchOptions: local() })).done;
+  const s = await Source().findOne({ propertyId: t.property._id, type: "site" });
+  assert.equal(s.status, "ready", "old index still serves answers");
+  assert.match(s.error, /robots\.txt/);
+  assert.match((await retrieve(t.property._id, "delivery Accra"))[0].text, /one week/);
+});
+
+test("a first-time failure is reported as failed with a plain-language reason; an SSRF target is never fetched", async () => {
+  const t = await setup({ domainValue: "169.254.169.254" });
+  const { source, done } = await indexer().startReindex({ property: t.property }); // production defaults: no allowance
+  await done;
+  const s = await Source().findById(source._id);
+  assert.equal(s.status, "failed");
+  assert.match(s.error, /isn't a public website/);
+  assert.equal(await Chunk().countDocuments({ sourceId: s._id }), 0);
+
+  const t2 = await setup({ domainValue: "localhost:8080" });
+  const r2 = await indexer().startReindex({ property: t2.property });
+  await r2.done;
+  assert.match((await Source().findById(r2.source._id)).error, /can't be indexed|public website/);
+});
+
+test("guards: already indexing (409), minimum interval and daily cap (429), and a dead run doesn't block forever", async () => {
+  const t = await setup();
+  const { done } = await indexer().startReindex({ property: t.property, fetchOptions: local() });
+  await assert.rejects(() => indexer().startReindex({ property: t.property, fetchOptions: local() }), (e) => e.code === "ALREADY_INDEXING");
+  await done;
+  await assert.rejects(() => indexer().startReindex({ property: t.property, fetchOptions: local() }), (e) => e.code === "RATE_LIMITED");
+
+  const day = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  await Source().updateOne({ propertyId: t.property._id, type: "site" }, { $set: { reindexAttempts: [day, day, day] } });
+  await assert.rejects(() => indexer().startReindex({ property: t.property, fetchOptions: local() }), (e) => e.code === "RATE_LIMITED" && /3 times a day/.test(e.message));
+
+  // A run stuck in "indexing" for over 5 minutes is presumed dead and may be restarted.
+  await Source().updateOne({ propertyId: t.property._id, type: "site" }, { $set: { status: "indexing", indexStartedAt: new Date(Date.now() - 10 * 60 * 1000), reindexAttempts: [] } });
+  const again = await indexer().startReindex({ property: t.property, fetchOptions: local() });
+  await again.done;
+  assert.equal((await Source().findById(again.source._id)).status, "ready");
+});
+
+test("two simultaneous re-index requests: exactly one starts", async () => {
+  const t = await setup();
+  const results = await Promise.allSettled([1, 2, 3].map(() => indexer().startReindex({ property: t.property, fetchOptions: local() })));
+  const started = results.filter((r) => r.status === "fulfilled");
+  assert.equal(started.length, 1);
+  assert.ok(results.filter((r) => r.status === "rejected").every((r) => r.reason.code === "ALREADY_INDEXING"));
+  await started[0].value.done;
+  assert.equal(await Source().countDocuments({ propertyId: t.property._id, type: "site" }), 1);
+});
+
+test("deleting the site source while it is being crawled leaves nothing behind", async () => {
+  const t = await setup();
+  const { source, done } = await indexer().startReindex({ property: t.property, fetchOptions: local() });
+  await Source().deleteOne({ _id: source._id });
+  await done;
+  assert.equal(await Chunk().countDocuments({ propertyId: t.property._id }), 0);
+  assert.equal(await Source().countDocuments({ propertyId: t.property._id }), 0);
+});
+
+test("the knowledge-base size limit is respected: partial index with a note, or a clear failure when there is no room", async () => {
+  const { LIMITS } = require("../src/services/knowledge/ingest");
+  const t = await setup();
+  const filler = await Source().create({ propertyId: t.property._id, tenantId: t.tenantId, type: "text", title: "filler" });
+  await Chunk().insertMany(Array.from({ length: LIMITS.maxChunks - 3 }, (_, i) => ({ propertyId: t.property._id, sourceId: filler._id, sourceTitle: "filler", ord: i, text: "x", tokens: [] })));
+  const r = await indexer().startReindex({ property: t.property, fetchOptions: local() });
+  await r.done;
+  const s = await Source().findById(r.source._id);
+  assert.equal(s.status, "ready");
+  assert.ok(s.chunkCount <= 3);
+  assert.match(s.note, /stopped at a size or page limit/);
+  assert.ok((await Chunk().countDocuments({ propertyId: t.property._id })) <= LIMITS.maxChunks);
+
+  const t2 = await setup();
+  const f2 = await Source().create({ propertyId: t2.property._id, tenantId: t2.tenantId, type: "text", title: "filler" });
+  await Chunk().insertMany(Array.from({ length: LIMITS.maxChunks }, (_, i) => ({ propertyId: t2.property._id, sourceId: f2._id, sourceTitle: "filler", ord: i, text: "x", tokens: [] })));
+  const r2 = await indexer().startReindex({ property: t2.property, fetchOptions: local() });
+  await r2.done;
+  const s2 = await Source().findById(r2.source._id);
+  assert.equal(s2.status, "failed");
+  assert.match(s2.error, /no room left/);
+});
+
+// ─── endpoint ──────────────────────────────────────────────────────────────
+
+test("POST /knowledge/site/reindex: Pro only, needs a domain, returns 202, reports a blocked address, rate-limits repeats, isolates tenants", async () => {
+  const free = await setup({ pro: false });
+  assert.equal((await request(app).post(`/api/v1/properties/${free.property._id}/knowledge/site/reindex`).set(auth(free))).status, 403);
+
+  const noDomain = await setup({ domainValue: "" });
+  const nd = await request(app).post(`/api/v1/properties/${noDomain.property._id}/knowledge/site/reindex`).set(auth(noDomain));
+  assert.equal(nd.status, 400);
+  assert.equal(nd.body.code, "NO_DOMAIN");
+
+  // The HTTP endpoint uses production defaults, so a loopback domain must be refused.
+  const t = await setup({ domainValue: `127.0.0.1:${PORT}` });
+  const url = `/api/v1/properties/${t.property._id}/knowledge/site/reindex`;
+  const res = await request(app).post(url).set(auth(t));
+  assert.equal(res.status, 202);
+  assert.equal(res.body.data.source.status, "indexing");
+  for (let i = 0; i < 40; i++) {
+    const list = await request(app).get(`/api/v1/properties/${t.property._id}/knowledge`).set(auth(t));
+    const s = list.body.data.sources.find((x) => x.type === "site");
+    if (s.status !== "indexing") { assert.equal(s.status, "failed"); assert.match(s.error, /public website|can't be indexed/); break; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(site.hits.length, 0, "the loopback fixture was never contacted");
+  assert.equal((await request(app).post(url).set(auth(t))).status, 429, "immediate repeat is rate-limited");
+
+  const other = await setup();
+  assert.equal((await request(app).post(url).set(auth(other))).status, 404, "another tenant can't trigger it");
+});

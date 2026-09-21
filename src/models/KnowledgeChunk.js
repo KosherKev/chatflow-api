@@ -8,6 +8,7 @@ const knowledgeChunkSchema = new mongoose.Schema({
   ord: { type: Number, required: true },
   text: { type: String, required: true },
   tokens: { type: [String], default: [] },
+  batch: { type: String, default: null }, // website re-index generation: new chunks land before old ones are removed
 });
 
 module.exports = mongoose.model("KnowledgeChunk", knowledgeChunkSchema);

@@ -16,8 +16,16 @@ const knowledgeSourceSchema = new mongoose.Schema(
     charCount: { type: Number, default: 0 },
     chunkCount: { type: Number, default: 0 },
     lastIndexedAt: { type: Date, default: null },
+    // Website source only (Phase A2)
+    pagesIndexed: { type: Number, default: 0 },
+    note: { type: String, default: null },                 // e.g. "stopped at the page limit"
+    indexStartedAt: { type: Date, default: null },
+    reindexAttempts: { type: [Date], default: [] },        // last 24 h, for rate limiting
   },
   { timestamps: true }
 );
+
+// At most one website source per property.
+knowledgeSourceSchema.index({ propertyId: 1, type: 1 }, { unique: true, partialFilterExpression: { type: "site" } });
 
 module.exports = mongoose.model("KnowledgeSource", knowledgeSourceSchema);

@@ -2,6 +2,8 @@ const mongoose = require("mongoose");
 const Property = require("../models/Property");
 const KnowledgeSource = require("../models/KnowledgeSource");
 const ingest = require("../services/knowledge/ingest");
+const siteIndexer = require("../services/knowledge/siteIndexer");
+const { FetchError } = require("../services/knowledge/safeFetch");
 const { retrieve } = require("../services/knowledge/retrieve");
 const { success, created, error, badRequest, notFound } = require("../utils/apiResponse");
 
@@ -16,8 +18,8 @@ const fail = (res, err) => {
 };
 
 const view = (s) => ({
-  _id: s._id, type: s.type, title: s.title, status: s.status, error: s.error,
-  charCount: s.charCount, chunkCount: s.chunkCount, lastIndexedAt: s.lastIndexedAt, createdAt: s.createdAt,
+  _id: s._id, type: s.type, title: s.title, status: s.status, error: s.error, note: s.note, pagesIndexed: s.pagesIndexed,
+  charCount: s.charCount, chunkCount: s.chunkCount, lastIndexedAt: s.lastIndexedAt, indexStartedAt: s.indexStartedAt, createdAt: s.createdAt,
 });
 
 const list = async (req, res) => {
@@ -74,6 +76,19 @@ const remove = async (req, res) => {
   } catch (err) { return fail(res, err); }
 };
 
+// Re-index the property's website in the background (202); poll GET / for status.
+const reindexSite = async (req, res) => {
+  try {
+    const property = await loadProperty(req);
+    if (!property) return notFound(res, "Property not found");
+    const { source } = await siteIndexer.startReindex({ property });
+    return res.status(202).json({ status: "success", message: "Indexing started", data: { source: view(source) } });
+  } catch (err) {
+    if (err instanceof FetchError) return res.status(400).json({ status: "error", code: err.code, message: err.message });
+    return fail(res, err);
+  }
+};
+
 // What would the AI find for this question? No model call, no credits.
 const search = async (req, res) => {
   try {
@@ -86,4 +101,4 @@ const search = async (req, res) => {
   } catch (err) { return fail(res, err); }
 };
 
-module.exports = { list, addText, addFile, remove, search };
+module.exports = { list, addText, addFile, remove, search, reindexSite };
