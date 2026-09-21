@@ -147,6 +147,16 @@ const updateProperty = async (req, res) => {
       if (settings.fontFamily !== undefined) property.settings.fontFamily = settings.fontFamily;
       if (settings.bubbleIcon !== undefined) property.settings.bubbleIcon = settings.bubbleIcon;
 
+      // AI auto-reply (Pro): turning it ON needs Pro; turning it off and editing
+      // the fallback wording never does (a lapsed tenant must be able to switch it off).
+      if (settings.aiAutoReply) {
+        if (settings.aiAutoReply.enabled === true && plan !== "pro") {
+          return forbidden(res, "AI auto-reply requires a Pro plan.");
+        }
+        if (settings.aiAutoReply.enabled !== undefined) property.settings.aiAutoReply.enabled = settings.aiAutoReply.enabled;
+        if (settings.aiAutoReply.fallbackMessage !== undefined) property.settings.aiAutoReply.fallbackMessage = settings.aiAutoReply.fallbackMessage;
+      }
+
       // Pro-only settings
       if (plan === "pro") {
         if (settings.domainRestrictionEnabled !== undefined)

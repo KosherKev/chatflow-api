@@ -78,6 +78,16 @@ const propertySchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      // Pro only: AI auto-reply (see AI_AUTOREPLY_PLAN.md). Answers from the
+      // property's knowledge base when no agent is online; costs credits.
+      aiAutoReply: {
+        enabled: { type: Boolean, default: false },
+        fallbackMessage: {
+          type: String,
+          default: "Thanks for your message! A team member will get back to you as soon as they're online.",
+          maxlength: 300,
+        },
+      },
       // Pro only: widget appearance (audit F-19). Only allowlisted values —
       // no arbitrary CSS or font URLs.
       logoUrl: { type: String, default: null, maxlength: 500 }, // https image shown in the panel header

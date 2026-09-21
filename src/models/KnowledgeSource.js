@@ -1,0 +1,23 @@
+const mongoose = require("mongoose");
+
+/**
+ * One piece of knowledge a property's AI auto-reply may draw on (AI plan A1).
+ * `text` = pasted, `file` = an uploaded .txt/.md/.csv, `site` = crawled website
+ * (Phase A2). Content itself lives in KnowledgeChunk rows.
+ */
+const knowledgeSourceSchema = new mongoose.Schema(
+  {
+    propertyId: { type: mongoose.Schema.Types.ObjectId, ref: "Property", required: true, index: true },
+    tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true },
+    type: { type: String, enum: ["text", "file", "site"], required: true },
+    title: { type: String, required: true, trim: true, maxlength: 200 },
+    status: { type: String, enum: ["indexing", "ready", "failed"], default: "ready" },
+    error: { type: String, default: null },
+    charCount: { type: Number, default: 0 },
+    chunkCount: { type: Number, default: 0 },
+    lastIndexedAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model("KnowledgeSource", knowledgeSourceSchema);

@@ -23,6 +23,9 @@ router.post(
   propertyController.createProperty
 );
 
+// Knowledge base for AI auto-reply (AI plan A1) — /api/v1/properties/:propertyId/knowledge/*
+router.use("/:propertyId/knowledge", require("./knowledge.routes"));
+
 // GET /api/v1/properties/:propertyId
 router.get("/:propertyId", propertyController.getProperty);
 
@@ -52,6 +55,11 @@ router.put(
       .optional()
       .isIn(["chat", "mail", "help", "sparkle"])
       .withMessage("bubbleIcon must be one of: chat, mail, help, sparkle"),
+    body("settings.aiAutoReply.enabled").optional().isBoolean().withMessage("aiAutoReply.enabled must be a boolean"),
+    body("settings.aiAutoReply.fallbackMessage")
+      .optional()
+      .isString().trim().isLength({ min: 1, max: 300 })
+      .withMessage("aiAutoReply.fallbackMessage must be 1–300 characters"),
     body("settings.welcomeMessage")
       .optional()
       .isLength({ max: 200 })

@@ -2305,3 +2305,16 @@ Header `x-admin-token: <SUPER_ADMIN_TOKEN>` (503 if unset). `GET /admin/tenants?
 
 ## Agent property scoping (Pro) — `PUT /api/v1/agents/:agentId/properties`
 `{ propertyIds: [] }` (owner/admin, Pro; `[]` = all properties). A scoped agent can view every property's conversations but cannot be assigned to others: assignment attempts return `403 AGENT_NOT_SCOPED_TO_PROPERTY` with a readable message (socket: `conversation:assign_failed { code, reason }`).
+
+## AI auto-reply knowledge base (Pro to add) — `/api/v1/properties/:propertyId/knowledge`
+Owner/admin only. Adding needs Pro; listing, searching and removing work on any plan. No AI model is called by these endpoints and they cost no credits.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/knowledge` | `{ sources: [...], limits }` |
+| POST | `/knowledge/text` | `{ title, content }` (pasted text; same title replaces). `201 { source }` |
+| POST | `/knowledge/file` | multipart field `file`: `.txt` / `.md` / `.csv`, UTF-8 text, ≤ 1 MB. `415 NOT_TEXT` for binaries, `400 BAD_FILE_TYPE`, `413 TOO_LARGE` |
+| POST | `/knowledge/search` | `{ query }` → the excerpts the AI would find (`[]` = it would hand off to a human) |
+| DELETE | `/knowledge/:sourceId` | Removes the item and its chunks |
+
+Limits: 20 items and 500 chunks per property (`422 SOURCE_LIMIT` / `CHUNK_LIMIT`). Settings: `PUT /properties/:id` with `settings.aiAutoReply { enabled, fallbackMessage(≤300) }` — enabling needs Pro (`403`); disabling never does.
