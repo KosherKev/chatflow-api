@@ -37,6 +37,12 @@ app.set("trust proxy", resolveTrustProxy());
 
 // ─── Middleware ───────────────────────────────────────────────────────────────
 app.use(helmet());
+// Conduit webhook: raw body (HMAC is over the exact bytes) — must precede express.json().
+app.post(
+  "/api/v1/webhooks/conduit",
+  express.raw({ type: "*/*", limit: "100kb" }),
+  require("./src/controllers/conduitWebhook.controller").handleConduitWebhook
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
@@ -85,6 +91,7 @@ app.use("/api/v1/agents", restrictedCors, generalLimiter, require("./src/routes/
 app.use("/api/v1/widget", openCors, generalLimiter, require("./src/routes/widget.routes"));
 app.use("/api/v1/conversations", restrictedCors, generalLimiter, require("./src/routes/conversation.routes"));
 app.use("/api/v1/messages", restrictedCors, generalLimiter, require("./src/routes/message.routes"));
+app.use("/api/v1/billing", restrictedCors, generalLimiter, require("./src/routes/billing.routes"));
 app.use("/api/v1/admin", restrictedCors, generalLimiter, require("./src/routes/admin.routes"));
 app.use("/api/v1/upload", openCors, generalLimiter, require("./src/routes/upload.routes"));
 

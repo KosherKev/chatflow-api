@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const { validationResult } = require("express-validator");
 const Tenant = require("../models/Tenant");
 const PlanChange = require("../models/PlanChange");
+const Payment = require("../models/Payment");
 const entitlement = require("../services/entitlement.service");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 
@@ -31,7 +32,12 @@ const getTenantBilling = async (req, res) => {
     const tenant = await Tenant.findById(tenantId).select("name email plan planExpiresAt");
     if (!tenant) return notFound(res, "Tenant not found");
     const changes = await PlanChange.find({ tenantId }).sort({ createdAt: -1 }).limit(50);
-    return success(res, { tenant: { _id: tenant._id, name: tenant.name, email: tenant.email, ...planView(tenant) }, planChanges: changes });
+    const payments = await Payment.find({ tenantId }).sort({ createdAt: -1 }).limit(50);
+    return success(res, {
+      tenant: { _id: tenant._id, name: tenant.name, email: tenant.email, ...planView(tenant) },
+      planChanges: changes,
+      payments,
+    });
   } catch (err) {
     console.error("admin getTenantBilling error:", err);
     return error(res);

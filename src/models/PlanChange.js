@@ -24,4 +24,11 @@ const planChangeSchema = new mongoose.Schema(
   { timestamps: { createdAt: true, updatedAt: false } }
 );
 
+// A payment can extend a plan at most once — final backstop behind the
+// applyClaimedAt guard in billing.service.
+planChangeSchema.index(
+  { paymentId: 1 },
+  { unique: true, partialFilterExpression: { paymentId: { $type: "objectId" } } }
+);
+
 module.exports = mongoose.model("PlanChange", planChangeSchema);
