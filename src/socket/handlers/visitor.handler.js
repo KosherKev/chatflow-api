@@ -333,6 +333,43 @@ const visitorHandler = (io, socket) => {
     }
   });
 
+  // ── visitor:close ─────────────────────────────────────────────────────────────
+  // Visitor-initiated end of a conversation (audit F-14 — previously only
+  // agents could close a conversation; the widget had no equivalent action).
+  // Mirrors agent.handler.js's agent:close, scoped to conversations owned by
+  // this visitor rather than by tenantId.
+  // Payload: { conversationId }
+  socket.on("visitor:close", async ({ conversationId } = {}) => {
+    try {
+      if (!conversationId) return;
+
+      const visitor = await Visitor.findOne({ visitorId: socket.visitorId });
+      if (!visitor) return;
+
+      const convo = await Conversation.findOneAndUpdate(
+        { _id: conversationId, visitorId: visitor._id, status: { $ne: "closed" } },
+        { status: "closed", closedAt: new Date() },
+        { new: true }
+      );
+      if (!convo) return; // not found, not this visitor's, or already closed
+
+      io.to(conversationRoom(conversationId)).emit("conversation:closed", {
+        conversationId,
+        closedBy: "visitor",
+        closedAt: convo.closedAt,
+      });
+
+      // Keep the agent dashboard's conversation list in sync in real time,
+      // same as the agent-initiated close path.
+      io.to(tenantRoom(convo.tenantId.toString())).emit("conversation:updated", {
+        conversationId,
+        status: "closed",
+      });
+    } catch (err) {
+      console.error("visitor:close error", err.message);
+    }
+  });
+
   // ── disconnect → visitor:offline ─────────────────────────────────────────────
   // When the visitor closes the widget or navigates away the socket disconnects.
   // We emit visitor:offline to the conversation room so the agent's UI can show

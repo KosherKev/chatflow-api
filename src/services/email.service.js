@@ -236,10 +236,45 @@ const sendConversationAssigned = (agentEmail, agentName, assignerName, subject, 
   });
 };
 
+/**
+ * 6. Visitor issue report — sent to the tenant when a visitor uses the
+ *    widget's "Report an issue" action (audit F-15). v1: email is the only
+ *    delivery channel — no in-app admin queue yet.
+ */
+const sendVisitorReport = (agentEmails, tenantName, message, visitorMeta, conversationId) => {
+  const visitorLabel = visitorMeta?.email || visitorMeta?.name || "Anonymous visitor";
+  const deepLink = conversationId ? `chatflow://conversations/${conversationId}` : null;
+
+  return send({
+    to:      agentEmails,
+    subject: `Issue reported by a visitor — ${tenantName}`,
+    html: layout(
+      `Visitor reported an issue`,
+      `
+      <h2>A visitor reported an issue</h2>
+      <table style="width:100%;border-collapse:collapse;margin:16px 0;">
+        <tr>
+          <td style="padding:8px 0;color:#97a0af;font-size:13px;width:120px;">Visitor</td>
+          <td style="padding:8px 0;font-size:14px;">${visitorLabel}</td>
+        </tr>
+        ${conversationId ? `
+        <tr>
+          <td style="padding:8px 0;color:#97a0af;font-size:13px;">Conversation</td>
+          <td style="padding:8px 0;font-size:14px;">${conversationId}</td>
+        </tr>` : ""}
+      </table>
+      <p style="white-space:pre-wrap;">${message.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]))}</p>
+      ${deepLink ? `<a class="btn" href="${deepLink}">Open in ChatFlow App</a>` : ""}
+      `
+    ),
+  });
+};
+
 module.exports = {
   sendTenantWelcome,
   sendAgentInvite,
   sendPasswordReset,
   sendNewConversationNotification,
   sendConversationAssigned,
+  sendVisitorReport,
 };

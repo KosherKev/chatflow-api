@@ -1,3 +1,4 @@
+const { validationResult } = require("express-validator");
 const Property   = require("../models/Property");
 const Visitor    = require("../models/Visitor");
 const Conversation = require("../models/Conversation");
@@ -6,6 +7,7 @@ const Agent      = require("../models/Agent");
 const { generateVisitorId } = require("../utils/generators");
 const { generateVisitorToken } = require("../middleware/visitor.middleware");
 const { success, error, notFound, badRequest, unauthorized } = require("../utils/apiResponse");
+const emailService = require("../services/email.service");
 
 // ─── GET /widget/init/:widgetId ───────────────────────────────────────────────
 // Called by the snippet on page load. Returns widget config + online status.
@@ -250,9 +252,61 @@ const getConversationMessages = async (req, res) => {
   }
 };
 
+// ─── POST /widget/report ───────────────────────────────────────────────────
+// Visitor reports an issue (audit F-15). Free text, optionally scoped to a
+// conversation. v1: reaches the tenant via email only (fire-and-forget, same
+// as every other email notification in this service) — no dedicated
+// resolution workflow yet, see AUDIT_2026-09-21.md F-15.
+
+const reportIssue = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+
+    const { visitorId, propertyId } = req.visitor;
+    const { message, conversationId } = req.body;
+
+    const visitor = await Visitor.findOne({ visitorId, propertyId });
+    if (!visitor) return notFound(res, "Visitor not found");
+
+    const property = await Property.findById(propertyId).select("tenantId name");
+    if (!property) return notFound(res, "Property not found");
+
+    // If a conversationId was given, verify it actually belongs to this
+    // visitor before including it in the report (don't let a visitor
+    // reference an arbitrary conversation id in the tenant-facing email).
+    let verifiedConversationId = null;
+    if (conversationId) {
+      const convo = await Conversation.findOne({ _id: conversationId, visitorId: visitor._id }).select("_id");
+      if (convo) verifiedConversationId = convo._id.toString();
+    }
+
+    const agents = await Agent.find({ tenantId: property.tenantId, status: "active" }).select("email").lean();
+    const agentEmails = agents.map((a) => a.email);
+
+    const tenant = await require("../models/Tenant").findById(property.tenantId).select("name");
+
+    if (agentEmails.length > 0) {
+      emailService.sendVisitorReport(
+        agentEmails,
+        tenant?.name || property.name,
+        message,
+        visitor.metadata,
+        verifiedConversationId
+      );
+    }
+
+    return success(res, {}, "Thanks — your report has been sent to the team.");
+  } catch (err) {
+    console.error("reportIssue error:", err);
+    return error(res);
+  }
+};
+
 module.exports = {
   initWidget,
   registerVisitor,
   getVisitorConversations,
   getConversationMessages,
+  reportIssue,
 };

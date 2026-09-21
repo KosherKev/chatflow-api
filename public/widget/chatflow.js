@@ -55,7 +55,15 @@
     connected:      false,       // socket connected
     visitorId:      cfg.visitorId    || lsGet(LS_VISITOR_ID),
     visitorToken:   cfg.visitorToken || lsGet(LS_VISITOR_TOKEN),
+    // The conversation currently being VIEWED, not "the visitor's only
+    // conversation" — a visitor can have several (audit F-16). This id is
+    // just "which one to show by default on next page load" for convenience.
     conversationId: cfg.conversationId || lsGet(LS_CONV_ID),
+    // Whether the conversation currently in view is closed (read-only —
+    // input disabled, no socket room join). Set whenever the thread view
+    // loads a conversation, from either its own status field or a live
+    // conversation:closed event.
+    isCurrentClosed: false,
     lastMsgTs:      lsGet(LS_LAST_MSG_TS),
     agentTyping:    false,
     agentTypingTimer: null,
@@ -64,6 +72,10 @@
     config:         null,
     socket:         null,
     messages:       [],
+    // Which of the panel's three views is showing: "thread" (default —
+    // messages + input), "list" (past/active conversations), "report" (the
+    // report-an-issue form). See audit F-16/F-17.
+    panelView:      "thread",
   };
 
   // ── CSS ─────────────────────────────────────────────────────────────────────
@@ -129,6 +141,75 @@
     "#cf-header-close:hover { background: rgba(255,255,255,.3) !important; }",
     "#cf-header-close:active { background: rgba(255,255,255,.15) !important; }",
     "#cf-header-close svg { width: 15px !important; height: 15px !important; fill: #fff !important; }",
+
+    /* ── Header menu (⋮ button + dropdown) ── */
+    "#cf-header-menu-wrap { position: relative !important; flex-shrink: 0 !important; }",
+    "#cf-header-menu { width: 36px !important; height: 36px !important; border-radius: 50% !important; border: none !important; cursor: pointer !important;",
+    "  background: rgba(255,255,255,.18) !important; display: flex !important; align-items: center !important; justify-content: center !important;",
+    "  -webkit-tap-highlight-color: transparent !important; padding: 0 !important; }",
+    "#cf-header-menu:hover { background: rgba(255,255,255,.3) !important; }",
+    "#cf-header-menu svg { width: 17px !important; height: 17px !important; fill: #fff !important; }",
+    "#cf-menu-dropdown { position: absolute !important; top: 44px !important; right: 0 !important; z-index: 2147483642 !important;",
+    "  background: #fff !important; border-radius: 12px !important; box-shadow: 0 8px 28px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.08) !important;",
+    "  min-width: 190px !important; padding: 6px !important; display: none !important; }",
+    "#cf-menu-dropdown.cf-show { display: block !important; animation: cf-pop .15s ease !important; }",
+    "#cf-menu-dropdown button { width: 100% !important; text-align: left !important; border: none !important; background: none !important;",
+    "  padding: 10px 12px !important; border-radius: 8px !important; font-size: 14px !important; color: #1e293b !important; cursor: pointer !important;",
+    "  display: flex !important; align-items: center !important; gap: 9px !important; font-family: inherit !important; }",
+    "#cf-menu-dropdown button:hover { background: #f1f5f9 !important; }",
+    "#cf-menu-dropdown button.cf-danger { color: #dc2626 !important; }",
+    "#cf-menu-dropdown button:disabled { opacity: .4 !important; cursor: not-allowed !important; }",
+    "#cf-menu-dropdown button:disabled:hover { background: none !important; }",
+
+    /* ── Conversation list view ── */
+    "#cf-conv-list { flex: 1 !important; overflow-y: auto !important; padding: 10px !important; background: #f8fafc !important; display: none; }",
+    ".cf-conv-row { display: flex !important; align-items: center !important; gap: 12px !important; padding: 12px !important;",
+    "  border-radius: 14px !important; cursor: pointer !important; margin-bottom: 4px !important; background: #fff !important;",
+    "  border: 1px solid #e9eef4 !important; transition: background .12s !important; }",
+    ".cf-conv-row:hover { background: #f8fafc !important; }",
+    ".cf-conv-row-dot { width: 8px !important; height: 8px !important; border-radius: 50% !important; flex-shrink: 0 !important; background: currentColor !important; }",
+    ".cf-conv-row-dot.cf-closed { background: #cbd5e1 !important; }",
+    ".cf-conv-row-body { flex: 1 !important; min-width: 0 !important; }",
+    ".cf-conv-row-top { display: flex !important; justify-content: space-between !important; gap: 8px !important; }",
+    ".cf-conv-row-subject { font-size: 13.5px !important; font-weight: 600 !important; color: #1e293b !important; white-space: nowrap !important;",
+    "  overflow: hidden !important; text-overflow: ellipsis !important; }",
+    ".cf-conv-row-time { font-size: 11px !important; color: #94a3b8 !important; flex-shrink: 0 !important; }",
+    ".cf-conv-row-status { font-size: 11.5px !important; color: #94a3b8 !important; margin-top: 2px !important; }",
+    ".cf-conv-row-unread { min-width: 18px !important; height: 18px !important; border-radius: 9px !important; background: #ef4444 !important;",
+    "  color: #fff !important; font-size: 10.5px !important; font-weight: 700 !important; display: flex !important; align-items: center !important;",
+    "  justify-content: center !important; padding: 0 5px !important; flex-shrink: 0 !important; }",
+    "#cf-conv-list-empty { text-align: center; padding: 40px 20px; font-size: 13px; color: #94a3b8; }",
+
+    /* ── Report-issue form view ── */
+    "#cf-report-view { flex: 1 !important; overflow-y: auto !important; padding: 20px !important; background: #f8fafc !important; display: none; }",
+    "#cf-report-view h3 { font-size: 15px; color: #1e293b; margin-bottom: 6px; }",
+    "#cf-report-view p { font-size: 13px; color: #64748b; margin-bottom: 14px; line-height: 1.5; }",
+    "#cf-report-textarea { width: 100%; min-height: 120px; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;",
+    "  font-size: 14px; font-family: inherit; resize: vertical; outline: none; color: #1e293b; }",
+    "#cf-report-textarea:focus { border-color: currentColor; }",
+    "#cf-report-actions { display: flex; gap: 10px; margin-top: 14px; }",
+    "#cf-report-submit { flex: 1; border: none; border-radius: 12px; padding: 12px; font-size: 14px; font-weight: 600;",
+    "  color: #fff; background: currentColor; cursor: pointer; }",
+    "#cf-report-submit:disabled { opacity: .5; cursor: not-allowed; }",
+    "#cf-report-cancel { border: 1.5px solid #e2e8f0; background: #fff; border-radius: 12px; padding: 12px 16px; font-size: 14px;",
+    "  color: #475569; cursor: pointer; font-weight: 600; }",
+    "#cf-report-status { margin-top: 10px; font-size: 12.5px; }",
+    "#cf-report-status.cf-ok { color: #16a34a; }",
+    "#cf-report-status.cf-err { color: #dc2626; }",
+
+    /* ── Closed-conversation banner (replaces the input row when read-only) ── */
+    "#cf-closed-banner { display: none; align-items: center; justify-content: space-between; gap: 10px;",
+    "  padding: 11px 14px; background: #f1f5f9; border-radius: 12px; font-size: 12.5px; color: #64748b; }",
+    "#cf-closed-banner.cf-show { display: flex; }",
+    "#cf-closed-banner button { border: none; background: currentColor; color: #fff; border-radius: 9px; padding: 7px 12px;",
+    "  font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; font-family: inherit; }",
+
+    /* ── Panel-view visibility toggle ──────────────────────────────────────────
+     * #cf-messages / #cf-input-row both set `display` with !important (to
+     * beat host-page CSS), so hiding them for the list/report views needs a
+     * selector at least as specific — ID+class, not a bare class — or the
+     * !important base rule would win regardless of source order. */
+    "#cf-messages.cf-view-hidden, #cf-input-row.cf-view-hidden { display: none !important; }",
 
     /* ── Messages area ── */
     "#cf-messages { flex: 1 !important; overflow-y: auto !important; padding: 20px 16px 8px !important; display: flex !important; flex-direction: column !important;",
@@ -274,6 +355,7 @@
   var ICON_CLOSE = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
   var ICON_SEND  = "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
   var ICON_AGENT = "M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z";
+  var ICON_DOTS  = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 
   // ── Inject CSS ──────────────────────────────────────────────────────────────
   function injectStyles(color) {
@@ -338,11 +420,32 @@
       el("div", { id: "cf-header-status" }, [statusDot, statusText]),
     ]);
 
+    // Overflow menu — history / new chat / end chat / report an issue (audit
+    // F-14/F-15/F-16/F-17). "End chat" and "Report an issue" are only ever
+    // meaningful in thread view with an actual conversation; visibility/
+    // enabled-state is kept current by _syncMenuAvailability(dom).
+    var menuBtn = el("button", { id: "cf-header-menu", "aria-label": "More options", "aria-haspopup": "true" });
+    menuBtn.appendChild(svgIcon(ICON_DOTS));
+
+    var menuItemHistory = el("button", { type: "button", id: "cf-menu-history" });
+    menuItemHistory.innerHTML = "🕘&nbsp; Past chats";
+    var menuItemNewChat = el("button", { type: "button", id: "cf-menu-new" });
+    menuItemNewChat.innerHTML = "＋&nbsp; New chat";
+    var menuItemEndChat = el("button", { type: "button", id: "cf-menu-end", class: "cf-danger" });
+    menuItemEndChat.innerHTML = "🚩&nbsp; End this chat";
+    var menuItemReport = el("button", { type: "button", id: "cf-menu-report" });
+    menuItemReport.innerHTML = "⚠️&nbsp; Report an issue";
+
+    var menuDropdown = el("div", { id: "cf-menu-dropdown" }, [
+      menuItemHistory, menuItemNewChat, menuItemEndChat, menuItemReport,
+    ]);
+    var menuWrap = el("div", { id: "cf-header-menu-wrap" }, [menuBtn, menuDropdown]);
+
     var closeBtn = el("button", { id: "cf-header-close", "aria-label": "Close chat" });
     closeBtn.appendChild(svgIcon(ICON_CLOSE));
 
     var header = el("div", { id: "cf-header", style: "background:" + color }, [
-      avatarEl, headerInfo, closeBtn,
+      avatarEl, headerInfo, menuWrap, closeBtn,
     ]);
 
     // Messages
@@ -386,9 +489,21 @@
     var attachBtn = el("button", { id: "cf-attach", "aria-label": "Add attachment" });
     attachBtn.textContent = "📎";
     var fileInput = el("input", { type: "file", accept: "*/*", style: "display:none" });
+
+    // Closed-conversation banner — replaces the input row when the
+    // conversation currently in view is closed (audit F-17). The "Start new
+    // chat" button inside it is wired in wireEvents to the same handler as
+    // the header menu's "New chat" item.
+    var inputRow = el("div", { id: "cf-input-row" }, [attachBtn, inputEl, sendBtn]);
+    var closedBannerText = el("span", { html: "This conversation is closed." });
+    var closedBannerBtn  = el("button", { type: "button", id: "cf-closed-new-chat" });
+    closedBannerBtn.textContent = "Start new chat";
+    var closedBanner = el("div", { id: "cf-closed-banner" }, [closedBannerText, closedBannerBtn]);
+
     var footer = el("div", { id: "cf-footer" }, [
       noticeEl,
-      el("div", { id: "cf-input-row" }, [attachBtn, inputEl, sendBtn]),
+      inputRow,
+      closedBanner,
       config.settings.showBranding !== false ? branding : null,
     ]);
     footer.appendChild(fileInput);
@@ -397,9 +512,29 @@
       input: inputEl, send: sendBtn, statusDot: statusDot, statusText: statusText
     });
 
+    // ── Conversation list view (audit F-16/F-17) ────────────────────────────
+    var convListEl = el("div", { id: "cf-conv-list" });
+
+    // ── Report-an-issue view (audit F-15) ────────────────────────────────────
+    var reportTextarea = el("textarea", { id: "cf-report-textarea", placeholder: "What went wrong?" });
+    var reportSubmitBtn = el("button", { type: "button", id: "cf-report-submit", style: "background:" + color });
+    reportSubmitBtn.textContent = "Send report";
+    var reportCancelBtn = el("button", { type: "button", id: "cf-report-cancel" });
+    reportCancelBtn.textContent = "Cancel";
+    var reportStatusEl = el("div", { id: "cf-report-status" });
+    var reportView = el("div", { id: "cf-report-view" }, [
+      el("h3", { html: "Report an issue" }),
+      el("p", { html: "Tell us what's wrong — this goes straight to the team, separately from the chat." }),
+      reportTextarea,
+      el("div", { id: "cf-report-actions" }, [reportSubmitBtn, reportCancelBtn]),
+      reportStatusEl,
+    ]);
+
     panel.appendChild(header);
     panel.appendChild(loadingEl);
     panel.appendChild(messagesEl);
+    panel.appendChild(convListEl);
+    panel.appendChild(reportView);
     panel.appendChild(footer);
 
     // Wrapper
@@ -458,7 +593,14 @@
 
     return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
              input: inputEl, send: sendBtn, notice: noticeEl, loading: loadingEl,
-             typing: typingEl, welcome: welcomeEl, statusDot: statusDot, statusText: statusText };
+             typing: typingEl, welcome: welcomeEl, statusDot: statusDot, statusText: statusText,
+             menuBtn: menuBtn, menuDropdown: menuDropdown,
+             menuHistory: menuItemHistory, menuNewChat: menuItemNewChat,
+             menuEndChat: menuItemEndChat, menuReport: menuItemReport,
+             inputRow: inputRow, closedBanner: closedBanner, closedNewChatBtn: closedBannerBtn,
+             convList: convListEl, reportView: reportView,
+             reportTextarea: reportTextarea, reportSubmit: reportSubmitBtn,
+             reportCancel: reportCancelBtn, reportStatus: reportStatusEl };
   }
 
   // ── Time formatter ──────────────────────────────────────────────────────────
@@ -497,6 +639,14 @@
 
   function _updateOperatingHoursUI(dom) {
     if (!state.config || !state.config.settings) return;
+    // Never re-enable input/send for a closed conversation (audit F-17) — this
+    // runs periodically (_pollOnlineStatus) independent of the closed-banner
+    // logic, so it must respect that state rather than only its own. Guarding
+    // on state.isCurrentClosed directly, not a placeholder-text sentinel: the
+    // old sentinel ("Conversation closed") stopped being set once the closed
+    // state moved to hiding the whole input row instead, which silently made
+    // this guard dead code.
+    if (state.isCurrentClosed) return;
     var oh = state.config.settings.operatingHours;
     var open = _isWithinOperatingHours(oh);
     if (!open) {
@@ -504,7 +654,7 @@
       dom.send.disabled = true;
       dom.input.placeholder = state.config.settings.offlineMessage || "We're currently offline.";
       dom.statusDot.className = "cf-offline";
-    } else if (dom.input.placeholder !== "Conversation closed") {
+    } else {
       dom.input.disabled = false;
       dom.send.disabled = false;
       dom.input.placeholder = "Type a message…";
@@ -618,6 +768,21 @@
     dom.messages.scrollTop = dom.messages.scrollHeight;
   }
 
+  // ── Clear the thread view ───────────────────────────────────────────────────
+  // Removes every rendered message/system-note/date-separator, but keeps the
+  // typing indicator node (it's reused, never removed) and re-shows the
+  // welcome text. Needed whenever the visitor switches which conversation
+  // they're viewing (audit F-16) — the thread view previously only ever held
+  // one conversation's messages for the lifetime of the page.
+  function clearMessages(dom) {
+    var nodes = dom.messages.querySelectorAll(".cf-msg, .cf-msg-system, .cf-date-sep");
+    nodes.forEach ? nodes.forEach(function(n) { n.parentNode.removeChild(n); })
+                  : Array.prototype.forEach.call(nodes, function(n) { n.parentNode.removeChild(n); });
+    if (dom.welcome && !dom.welcome.parentNode) {
+      dom.messages.insertBefore(dom.welcome, dom.messages.firstChild);
+    }
+  }
+
   function _escapeHtml(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
@@ -718,6 +883,222 @@
     }
   }
 
+  // ── Panel views: thread / list / report (audit F-16/F-17/F-15) ─────────────
+  // Only one is visible at a time; all three share the same header/footer
+  // chrome. Enable/disable the closed-conversation banner separately (it's
+  // part of the thread view's footer, not a fourth "view").
+  function _closeMenu(dom) {
+    dom.menuDropdown.classList.remove("cf-show");
+  }
+
+  function showThreadView(dom) {
+    state.panelView = "thread";
+    dom.messages.classList.remove("cf-view-hidden");
+    dom.convList.style.display = "none";
+    dom.reportView.style.display = "none";
+    // Restore whichever footer state actually applies — showListView/
+    // showReportView both hide dom.inputRow AND clear dom.closedBanner's
+    // cf-show, so coming back to thread view must explicitly re-apply the
+    // correct one (input row for an open conversation, banner for a closed
+    // one) rather than leaving whatever those views last set, or the footer
+    // ends up with NEITHER visible.
+    _setClosedBanner(dom, state.isCurrentClosed);
+    _closeMenu(dom);
+    dom.messages.scrollTop = dom.messages.scrollHeight;
+  }
+
+  function showListView(dom) {
+    state.panelView = "list";
+    dom.messages.classList.add("cf-view-hidden");
+    dom.reportView.style.display = "none";
+    dom.convList.style.display = "block";
+    dom.inputRow.classList.add("cf-view-hidden");
+    dom.closedBanner.classList.remove("cf-show");
+    _closeMenu(dom);
+    renderConversationList(dom);
+  }
+
+  function showReportView(dom) {
+    state.panelView = "report";
+    dom.messages.classList.add("cf-view-hidden");
+    dom.convList.style.display = "none";
+    dom.reportView.style.display = "block";
+    dom.inputRow.classList.add("cf-view-hidden");
+    dom.closedBanner.classList.remove("cf-show");
+    dom.reportStatus.textContent = "";
+    dom.reportStatus.className = "";
+    dom.reportTextarea.value = "";
+    _closeMenu(dom);
+    setTimeout(function() { dom.reportTextarea.focus(); }, 50);
+  }
+
+  // Only valid to call while in thread view — list/report views manage
+  // dom.inputRow's visibility themselves via the cf-view-hidden class.
+  function _setClosedBanner(dom, isClosed) {
+    state.isCurrentClosed = isClosed;
+    if (isClosed) {
+      dom.inputRow.classList.add("cf-view-hidden");
+      dom.closedBanner.classList.add("cf-show");
+      dom.input.disabled = true;
+      dom.send.disabled = true;
+    } else {
+      dom.closedBanner.classList.remove("cf-show");
+      dom.inputRow.classList.remove("cf-view-hidden");
+      // Let the operating-hours check re-apply its own disabled state rather
+      // than unconditionally re-enabling — being closed and being outside
+      // operating hours are independent reasons the input can be disabled.
+      _updateOperatingHoursUI(dom);
+    }
+  }
+
+  function _relativeTime(ts) {
+    var diffMs = Date.now() - new Date(ts).getTime();
+    var mins = Math.round(diffMs / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + "m ago";
+    var hrs = Math.round(mins / 60);
+    if (hrs < 24) return hrs + "h ago";
+    var days = Math.round(hrs / 24);
+    if (days < 7) return days + "d ago";
+    return new Date(ts).toLocaleDateString();
+  }
+
+  // ── Conversation list (audit F-16/F-17) ─────────────────────────────────────
+  function renderConversationList(dom) {
+    dom.convList.innerHTML = "";
+    var loadingRow = el("div", { id: "cf-conv-list-empty", html: "Loading…" });
+    dom.convList.appendChild(loadingRow);
+
+    fetch(API_BASE + "/api/v1/widget/conversations", {
+      headers: { "Authorization": "Bearer " + state.visitorToken },
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        dom.convList.innerHTML = "";
+        var convos = (data && data.status === "success" && data.data.conversations) || [];
+        if (!convos.length) {
+          dom.convList.appendChild(el("div", {
+            id: "cf-conv-list-empty",
+            html: "No conversations yet. Start a new chat to say hello!",
+          }));
+          return;
+        }
+        convos.forEach(function(c) {
+          var id = (c._id || c.id || "").toString();
+          var isClosed = c.status === "closed";
+          var dot = el("div", { class: "cf-conv-row-dot" + (isClosed ? " cf-closed" : "") });
+          var subject = el("div", { class: "cf-conv-row-subject", html: _escapeHtml(c.subject || "Conversation") });
+          var time = el("div", { class: "cf-conv-row-time", html: _relativeTime(c.updatedAt || c.createdAt) });
+          var status = el("div", {
+            class: "cf-conv-row-status",
+            html: isClosed ? "Closed" : (c.status === "open" ? "Active" : "Waiting for reply"),
+          });
+          var top = el("div", { class: "cf-conv-row-top" }, [subject, time]);
+          var body = el("div", { class: "cf-conv-row-body" }, [top, status]);
+          var rowChildren = [dot, body];
+          if (!isClosed && c.unreadByVisitor > 0) {
+            rowChildren.push(el("div", { class: "cf-conv-row-unread", html: c.unreadByVisitor > 9 ? "9+" : String(c.unreadByVisitor) }));
+          }
+          var row = el("div", { class: "cf-conv-row" }, rowChildren);
+          row.style.color = (state.config && state.config.settings && state.config.settings.color) || "#6366f1";
+          row.addEventListener("click", function() { openConversationFromList(dom, { id: id, status: c.status }); });
+          dom.convList.appendChild(row);
+        });
+      })
+      .catch(function() {
+        dom.convList.innerHTML = "";
+        dom.convList.appendChild(el("div", { id: "cf-conv-list-empty", html: "Couldn't load your conversations. Check your connection." }));
+      });
+  }
+
+  // Switch the thread view to a specific conversation chosen from the list.
+  // Closed conversations are loaded read-only and never join a socket room —
+  // no new messages can arrive in one, so there's nothing to subscribe to.
+  function openConversationFromList(dom, conv) {
+    state.conversationId = conv.id;
+    lsSet(LS_CONV_ID, conv.id);
+    showThreadView(dom);
+    clearMessages(dom);
+    fetchHistory(dom, conv.id);
+    _setClosedBanner(dom, conv.status === "closed");
+
+    if (conv.status !== "closed" && state.socket && state.connected) {
+      state.socket.emit("visitor:join", { conversationId: conv.id });
+      if (state.open) state.socket.emit("visitor:panel_open", { conversationId: conv.id });
+    }
+  }
+
+  // Start a fresh conversation — deliberately does NOT touch any existing
+  // conversation. The next message sent with no conversationId creates a new
+  // one server-side (visitor.handler.js's visitor:message already supports
+  // this — see AUDIT_2026-09-21.md F-16, this was already true, just never
+  // reachable from the widget UI before).
+  function startNewChat(dom) {
+    state.conversationId = null;
+    lsDel(LS_CONV_ID);
+    lsDel(LS_LAST_MSG_TS);
+    state.lastMsgTs = null;
+    showThreadView(dom);
+    clearMessages(dom);
+    _setClosedBanner(dom, false);
+    setTimeout(function() { dom.input.focus(); }, 50);
+  }
+
+  // End the conversation currently in view (audit F-14).
+  function endCurrentChat(dom) {
+    if (!state.conversationId || state.isCurrentClosed) return;
+    if (!window.confirm("End this chat? You can always start a new one.")) return;
+    if (state.socket && state.connected) {
+      state.socket.emit("visitor:close", { conversationId: state.conversationId });
+    }
+    // The server's conversation:closed broadcast (which we're joined to
+    // receive, since ending a chat implies it was the one in view) applies
+    // the closed banner — no need to duplicate that here.
+  }
+
+  // Submit the report-an-issue form (audit F-15).
+  function submitReport(dom) {
+    var message = dom.reportTextarea.value.trim();
+    if (!message) {
+      dom.reportStatus.textContent = "Please describe the issue first.";
+      dom.reportStatus.className = "cf-err";
+      return;
+    }
+    dom.reportSubmit.disabled = true;
+    dom.reportStatus.textContent = "";
+    dom.reportStatus.className = "";
+
+    fetch(API_BASE + "/api/v1/widget/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.visitorToken },
+      body: JSON.stringify({
+        message: message,
+        // Optional — whichever conversation was in view when "Report an
+        // issue" was opened, if any (a visitor can reach this with no
+        // conversation started yet, which is fine, see F-15's controller).
+        conversationId: state.conversationId || undefined,
+      }),
+    })
+      .then(function(r) { return r.json().then(function(j) { return { status: r.status, body: j }; }); })
+      .then(function(res) {
+        dom.reportSubmit.disabled = false;
+        if (res.status >= 200 && res.status < 300 && res.body && res.body.status === "success") {
+          dom.reportStatus.textContent = "Thanks — your report has been sent.";
+          dom.reportStatus.className = "cf-ok";
+          dom.reportTextarea.value = "";
+          setTimeout(function() { showThreadView(dom); }, 1200);
+        } else {
+          dom.reportStatus.textContent = (res.body && res.body.message) || "Couldn't send your report. Please try again.";
+          dom.reportStatus.className = "cf-err";
+        }
+      })
+      .catch(function() {
+        dom.reportSubmit.disabled = false;
+        dom.reportStatus.textContent = "Network error — please try again.";
+        dom.reportStatus.className = "cf-err";
+      });
+  }
+
   // ── Fetch conversation history via REST ─────────────────────────────────────
   function fetchHistory(dom, conversationId) {
     showLoading(dom, true);
@@ -734,6 +1115,11 @@
         showLoading(dom, false);
         if (data.status === "success" && data.data.messages) {
           var msgs = data.data.messages;
+          // clearMessages() before rendering — this endpoint is now called
+          // whenever the visitor switches conversations (audit F-16), not
+          // just once on page load, so the previous conversation's bubbles
+          // must not linger.
+          clearMessages(dom);
           msgs.forEach(function(m) { renderMessage(dom, m, false); });
           if (msgs.length) {
             var last = msgs[msgs.length - 1];
@@ -756,6 +1142,10 @@
       showNotice(dom, "Not connected. Trying to reconnect…");
       return;
     }
+    // Defensive guard — the input is disabled while a closed conversation is
+    // in view (audit F-17), but guard the send path itself too in case this
+    // is ever called some other way (e.g. Enter-key handler race).
+    if (state.isCurrentClosed) return;
 
     // Optimistic render — stamp a temp ID so _syncMessages won't duplicate it
     var tempId = "cf_temp_" + Date.now();
@@ -797,7 +1187,7 @@
               fetch(url, { headers: { "Authorization": "Bearer " + state.visitorToken } })
                 .then(function(rr) { resolve(rr.json()); })
                 .catch(function() { resolve(null); });
-            });
+            }, /* isReauth */ true);
           });
         }
         return r.json();
@@ -932,12 +1322,25 @@
         ? (rawConvId.$oid || rawConvId._id || rawConvId.id || String(rawConvId))
         : String(rawConvId || "");
 
-      // Save the conversation id from the first message if we didn't have one,
-      // then join the conversation room so subsequent agent messages arrive.
-      if (convId && (!state.conversationId || state.conversationId !== convId)) {
+      // Save the conversation id ONLY if we didn't already have one — this is
+      // how the widget learns the server-assigned id for a brand-new
+      // conversation right after its first message. It must NOT overwrite an
+      // already-set, different conversationId: a visitor can have several
+      // conversations now (audit F-16), so receiving an event about a
+      // different one must never silently hijack whichever thread is
+      // currently in view.
+      if (convId && !state.conversationId) {
         state.conversationId = convId;
         lsSet(LS_CONV_ID, convId);
         socket.emit("visitor:join", { conversationId: convId });
+      }
+
+      // Guard against rendering a message for a conversation other than the
+      // one currently in view. In practice the visitor socket is normally
+      // only joined to the currently-viewed conversation's room, but this
+      // keeps the render path correct even if that ever changes.
+      if (convId && state.conversationId && convId !== state.conversationId) {
+        return;
       }
 
       // Don't re-render our own optimistic visitor messages via socket echo —
@@ -1047,19 +1450,27 @@
     }, 10000);
 
     // ── Conversation closed ───────────────────────────────────────────────────
-    socket.on("conversation:closed", function() {
+    // Payload: { conversationId, closedBy, closedAt }. A visitor can have
+    // several conversations now (audit F-16) — only react if this event is
+    // about the one currently in view; a close on a background conversation
+    // (not currently open in the thread view) is simply reflected next time
+    // the visitor opens the conversation list, no live handling needed for
+    // it since the widget doesn't stay joined to rooms it isn't viewing.
+    //
+    // Deliberately does NOT clear state.conversationId/localStorage the way
+    // this used to — the visitor should still be able to SEE the now-closed
+    // conversation (audit F-17), just not send into it. "Forgetting" it
+    // entirely only happens via an explicit startNewChat().
+    socket.on("conversation:closed", function(data) {
+      var closedId = data && data.conversationId ? String(data.conversationId) : null;
+      if (closedId && closedId !== state.conversationId) return;
+
       renderMessage(dom, {
-        content:       "This conversation has been closed.",
+        content:       data && data.closedBy === "visitor" ? "You ended this conversation." : "This conversation has been closed.",
         _isSystemNotice: true,
         createdAt:     new Date().toISOString(),
       });
-      dom.input.disabled = true;
-      dom.send.disabled  = true;
-      dom.input.placeholder = "Conversation closed";
-      // Clear stored conversation so a new one can start
-      lsDel(LS_CONV_ID);
-      lsDel(LS_LAST_MSG_TS);
-      state.conversationId = null;
+      _setClosedBanner(dom, true);
     });
 
     // ── Message read receipt ─────────────────────────────────────────────────
@@ -1119,6 +1530,28 @@
         updateBadge(dom, 0);
       }
     });
+
+    // ── Header overflow menu (audit F-14/F-15/F-16/F-17) ───────────────────────
+    dom.menuBtn.addEventListener("click", function(e) {
+      e.stopPropagation();
+      dom.menuEndChat.disabled = !state.conversationId || state.isCurrentClosed;
+      dom.menuDropdown.classList.toggle("cf-show");
+    });
+    // Close the dropdown on any click outside it (menu button already
+    // stopPropagation()s its own click so it doesn't immediately re-close).
+    document.addEventListener("click", function(e) {
+      if (!dom.menuDropdown.contains(e.target)) _closeMenu(dom);
+    });
+
+    dom.menuHistory.addEventListener("click", function() { showListView(dom); });
+    dom.menuNewChat.addEventListener("click", function() { startNewChat(dom); });
+    dom.menuEndChat.addEventListener("click", function() { endCurrentChat(dom); _closeMenu(dom); });
+    dom.menuReport.addEventListener("click", function() { showReportView(dom); });
+
+    dom.closedNewChatBtn.addEventListener("click", function() { startNewChat(dom); });
+
+    dom.reportSubmit.addEventListener("click", function() { submitReport(dom); });
+    dom.reportCancel.addEventListener("click", function() { showThreadView(dom); });
   }
 
   // ── Load Socket.IO from CDN ──────────────────────────────────────────────────
@@ -1136,7 +1569,14 @@
   }
 
   // ── Register visitor with the API ────────────────────────────────────────────
-  function registerVisitor(config, callback) {
+  // `isReauth`: true when this call is a silent token-refresh retry (from
+  // _syncMessages's 401 handling), not the initial boot(). On a reauth call
+  // we must NOT run the existingConversation auto-resume logic below — a
+  // visitor can now be viewing any of several conversations (audit F-16),
+  // and blindly re-adopting "the" default active conversation on token
+  // refresh would silently switch their view out from under them if they
+  // were looking at a different one via the conversation list.
+  function registerVisitor(config, callback, isReauth) {
     var body = {
       widgetId:  WIDGET_ID,
       visitorId: state.visitorId || undefined,
@@ -1165,7 +1605,8 @@
         // Restore conversation if one exists — always trust the server's response
         // over stale localStorage. The server returns the active pending/open
         // conversation for this visitor, which is the authoritative source.
-        if (d.existingConversation) {
+        // Skipped entirely on a reauth call — see isReauth comment above.
+        if (!isReauth && d.existingConversation) {
           var rawId = d.existingConversation.conversationId;
           var serverConvId = rawId && typeof rawId === "object"
             ? (rawId.$oid || rawId._id || rawId.id || String(rawId))

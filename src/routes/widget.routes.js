@@ -1,5 +1,6 @@
 const express = require("express");
 const router  = express.Router();
+const { body } = require("express-validator");
 const widgetController = require("../controllers/widget.controller");
 const { protectVisitor } = require("../middleware/visitor.middleware");
 
@@ -31,6 +32,24 @@ router.get(
   "/conversations/:conversationId/messages",
   protectVisitor,
   widgetController.getConversationMessages
+);
+
+// POST /api/v1/widget/report
+// Visitor-initiated issue report (audit F-15) — free-text, optionally scoped
+// to a conversation. v1: reaches the tenant via email only, no dedicated
+// resolution workflow yet (see AUDIT_2026-09-21.md F-15 for the smallest-
+// version rationale).
+router.post(
+  "/report",
+  protectVisitor,
+  [
+    body("message")
+      .trim()
+      .notEmpty().withMessage("Please describe the issue")
+      .isLength({ max: 2000 }).withMessage("Message is too long (max 2000 characters)"),
+    body("conversationId").optional().isMongoId(),
+  ],
+  widgetController.reportIssue
 );
 
 module.exports = router;
