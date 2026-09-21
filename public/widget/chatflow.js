@@ -43,6 +43,7 @@
   var LS_VISITOR_TOKEN = "cf_vt_"  + WIDGET_ID;
   var LS_CONV_ID       = "cf_cid_" + WIDGET_ID;
   var LS_LAST_MSG_TS   = "cf_lts_" + WIDGET_ID;
+  var LS_UNREAD_SYNC   = "cf_unr_" + WIDGET_ID; // cross-tab unread sync (audit F-21)
 
   function lsGet(k)    { try { return localStorage.getItem(k); }    catch(e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); }        catch(e) {} }
@@ -310,10 +311,20 @@
     /* ── Loading spinner ── */
     "#cf-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1;",
     "  gap: 12px; background: #f8fafc; }",
-    "#cf-spinner { width: 30px; height: 30px; border: 3px solid #e2e8f0; border-radius: 50%;",
-    "  border-top-color: currentColor; animation: cf-spin .65s linear infinite; }",
-    "#cf-loading-text { font-size: 13px; color: #94a3b8; }",
     "@keyframes cf-spin { to { transform: rotate(360deg); } }",
+
+    /* ── Skeleton loaders + retry (audit F-18) ── */
+    ".cf-skel { background: linear-gradient(90deg,#e8edf3 25%,#f4f7fa 50%,#e8edf3 75%); background-size: 200% 100%;",
+    "  animation: cf-shimmer 1.3s ease-in-out infinite; border-radius: 14px; }",
+    "@keyframes cf-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }",
+    "#cf-loading { justify-content: flex-start !important; align-items: stretch !important; padding: 18px 16px; gap: 12px !important; }",
+    ".cf-skel-bubble { height: 38px; width: 62%; }",
+    ".cf-skel-bubble.cf-r { align-self: flex-end; width: 48%; }",
+    ".cf-skel-row { height: 54px; margin: 0 0 10px; border-radius: 12px; }",
+    ".cf-retry { display: inline-block; margin-left: 8px; padding: 3px 10px; border-radius: 8px; border: 1px solid currentColor;",
+    "  background: transparent; color: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }",
+    ".cf-retry-block { text-align: center; padding: 40px 20px; font-size: 13px; color: #94a3b8; }",
+    ".cf-retry-block .cf-retry { display: block; margin: 12px auto 0; color: #475569; }",
 
     /* ── Connection notice bar ── */
     "#cf-notice { margin: 0 0 10px; padding: 9px 14px; background: #fef3c7;",
@@ -464,9 +475,11 @@
     messagesEl.appendChild(typingEl);
 
     // Loading spinner (shown while fetching history)
-    var loadingEl = el("div", { id: "cf-loading" }, [
-      el("div", { id: "cf-spinner", style: "border-top-color:" + color }),
-      el("div", { id: "cf-loading-text", html: "Loading messages…" }),
+    var loadingEl = el("div", { id: "cf-loading", role: "status", "aria-label": "Loading messages" }, [
+      el("div", { class: "cf-skel cf-skel-bubble" }),
+      el("div", { class: "cf-skel cf-skel-bubble cf-r" }),
+      el("div", { class: "cf-skel cf-skel-bubble" }),
+      el("div", { class: "cf-skel cf-skel-bubble cf-r", style: "width:36%" }),
     ]);
 
     // Notice bar (connection issues)
@@ -836,8 +849,13 @@
   }
 
   // ── Update unread badge ─────────────────────────────────────────────────────
-  function updateBadge(dom, count) {
+  function updateBadge(dom, count, fromOtherTab) {
     state.unread = count;
+    // Tell other tabs (audit F-21). The value carries a timestamp so the
+    // storage event always fires, even when the count itself is unchanged.
+    if (!fromOtherTab) {
+      lsSet(LS_UNREAD_SYNC, JSON.stringify({ conv: state.conversationId || null, count: count, t: Date.now() }));
+    }
     dom.badge.textContent = count > 9 ? "9+" : String(count);
     var show = count > 0 && !state.open;
     if (show) {
@@ -850,8 +868,13 @@
   }
 
   // ── Show notice bar ─────────────────────────────────────────────────────────
-  function showNotice(dom, text) {
+  function showNotice(dom, text, onRetry) {
     dom.notice.textContent = text;
+    if (onRetry) {
+      var btn = el("button", { class: "cf-retry", type: "button", html: "Retry" });
+      btn.addEventListener("click", function() { hideNotice(dom); onRetry(); });
+      dom.notice.appendChild(btn);
+    }
     dom.notice.classList.add("cf-show");
   }
   function hideNotice(dom) {
@@ -966,8 +989,7 @@
   // ── Conversation list (audit F-16/F-17) ─────────────────────────────────────
   function renderConversationList(dom) {
     dom.convList.innerHTML = "";
-    var loadingRow = el("div", { id: "cf-conv-list-empty", html: "Loading…" });
-    dom.convList.appendChild(loadingRow);
+    for (var i = 0; i < 4; i++) dom.convList.appendChild(el("div", { class: "cf-skel cf-skel-row" }));
 
     fetch(API_BASE + "/api/v1/widget/conversations", {
       headers: { "Authorization": "Bearer " + state.visitorToken },
@@ -1007,7 +1029,11 @@
       })
       .catch(function() {
         dom.convList.innerHTML = "";
-        dom.convList.appendChild(el("div", { id: "cf-conv-list-empty", html: "Couldn't load your conversations. Check your connection." }));
+        var errBlock = el("div", { class: "cf-retry-block", html: "Couldn't load your conversations. Check your connection." });
+        var retryBtn = el("button", { class: "cf-retry", type: "button", html: "Try again" });
+        retryBtn.addEventListener("click", function() { renderConversationList(dom); });
+        errBlock.appendChild(retryBtn);
+        dom.convList.appendChild(errBlock);
       });
   }
 
@@ -1131,7 +1157,7 @@
       })
       .catch(function() {
         showLoading(dom, false);
-        showNotice(dom, "Couldn't load messages. Check your connection.");
+        showNotice(dom, "Couldn't load messages.", function() { fetchHistory(dom, conversationId); });
       });
   }
 
@@ -1521,6 +1547,17 @@
           });
         }
       }, 2000);
+    });
+
+    // Cross-tab unread sync (audit F-21): another tab of the same site
+    // changed the unread count (e.g. the visitor read the message there).
+    window.addEventListener("storage", function(e) {
+      if (e.key !== LS_UNREAD_SYNC || !e.newValue) return;
+      try {
+        var d = JSON.parse(e.newValue);
+        if (d.conv && state.conversationId && d.conv !== state.conversationId) return;
+        updateBadge(dom, d.count || 0, true);
+      } catch (err) {}
     });
 
     // Mark as read when panel gains focus
