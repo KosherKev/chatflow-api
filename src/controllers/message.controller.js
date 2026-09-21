@@ -2,6 +2,7 @@ const Message = require("../models/Message");
 const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
+const flood = require("../services/floodControl.service");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 const { getIO } = require("../socket");
 const { checkAgentAssignable } = require("../services/agentScope.service");
@@ -31,6 +32,13 @@ const sendMessage = async (req, res) => {
         propertyId: req.visitor.propertyId,
       });
       if (!visitor) return notFound(res, "Visitor not found");
+
+      // Same per-visitor limit as the socket path, so REST can't be used to bypass it.
+      const limit = flood.visitorMessage(visitor.visitorId);
+      if (!limit.ok) {
+        res.set("Retry-After", String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))));
+        return res.status(429).json({ status: "error", code: "RATE_LIMITED", message: "You're sending messages too quickly. Please wait a moment.", retryAfterMs: limit.retryAfterMs });
+      }
 
       conversation = await Conversation.findOne({
         _id: conversationId,

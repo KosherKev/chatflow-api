@@ -1307,7 +1307,7 @@
     if (state.isCurrentClosed) return;
 
     // Optimistic render — stamp a temp ID so _syncMessages won't duplicate it
-    var tempId = "cf_temp_" + Date.now();
+    var tempId = "cf_temp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     renderMessage(dom, {
       content:    content,
       senderType: "visitor",
@@ -1319,6 +1319,7 @@
       content:        content,
       widgetId:       WIDGET_ID,
       conversationId: state.conversationId || undefined,
+      clientId:       tempId,
     });
 
     dom.input.value = "";
@@ -1527,6 +1528,34 @@
     });
 
     socket.on("visitor:joined", function(data) {
+    });
+
+    // The server refused a message (too fast, too many new chats, too long). The
+    // optimistic bubble is not a real message: take it back out, give the text back
+    // to the input so nothing the visitor typed is lost, and say why.
+    socket.on("visitor:message_rejected", function(data) {
+      data = data || {};
+      var bubble = data.clientId
+        ? dom.messages.querySelector('.cf-msg[data-msg-id="' + String(data.clientId).replace(/"/g, "") + '"]')
+        : null;
+      if (bubble) {
+        var b = bubble.querySelector(".cf-msg-bubble");
+        var text = b ? b.textContent : "";
+        bubble.parentNode.removeChild(bubble);
+        if (text && !dom.input.value) dom.input.value = text;
+        // The previous bubble may have hidden its time in favour of the removed one.
+        var msgs = dom.messages.querySelectorAll(".cf-msg");
+        if (msgs.length) msgs[msgs.length - 1].classList.remove("cf-hide-time");
+      }
+      var msg = data.reason === "too_long"
+        ? "That message is too long. Please shorten it."
+        : data.reason === "too_many_conversations"
+          ? "You've started several chats recently. Please continue in your existing chat or try again later."
+          : "You're sending messages too quickly. Please wait a moment.";
+      showNotice(dom, msg);
+      clearTimeout(state.rejectNoticeTimer);
+      state.rejectNoticeTimer = setTimeout(function() { hideNotice(dom); },
+        Math.min(15000, Math.max(4000, Number(data.retryAfterMs) || 0)));
     });
     socket.on("agent:typing", function(data) {
       if (!data.isTyping) {

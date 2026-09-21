@@ -39,6 +39,10 @@ const conversationSchema = new mongoose.Schema(
     unreadByAgent:   { type: Number, default: 0 },
     unreadByVisitor: { type: Number, default: 0 },
     closedAt: { type: Date, default: null },
+    // When offline agents were last emailed/pushed about this conversation. Claimed
+    // atomically (see visitor.handler) so a chatty or flooding visitor can't mail-bomb
+    // the tenant's staff: one notification per conversation per NOTIFY_COOLDOWN_MS.
+    lastAgentNotifiedAt: { type: Date, default: null },
     // Short-lived lock so only one AI reply runs per conversation at a time.
     aiLockUntil: { type: Date, default: null },
   },

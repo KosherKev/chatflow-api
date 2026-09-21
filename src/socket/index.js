@@ -36,6 +36,9 @@ const initSocket = (httpServer) => {
       methods: ["GET", "POST"],
       credentials: false,
     },
+    // Socket messages are short text (≤ 5,000 chars); attachments go through REST upload.
+    // The default 1 MB frame limit lets a client make us buffer far more than that.
+    maxHttpBufferSize: 64 * 1024,
     pingInterval: 25000,
     pingTimeout: 60000,
   });

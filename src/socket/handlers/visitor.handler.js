@@ -10,6 +10,7 @@ const fcmService = require("../../services/fcm.service");
 const { isWithinOperatingHours } = require("../../utils/operatingHours");
 const aiReply = require("../../services/aiReply.orchestrator");
 const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
+const flood = require("../../services/floodControl.service");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -40,11 +41,22 @@ const visitorHandler = (io, socket) => {
     return true;
   };
 
+  // Cheap events (typing, presence, read receipts) are throttled per CONNECTION:
+  // each one fans out to agents, so an unthrottled loop of them is a flood too.
+  // Over the limit they are dropped silently (they are best-effort signals).
+  const eventAllowed = () => flood.socketEvent(socket.id).ok;
+  socket.on("disconnect", () => flood.forget(`se:${socket.id}`));
+
+  // Tell the sender a message was NOT accepted, so the widget can un-render the
+  // optimistic bubble instead of showing a message that never arrived.
+  const reject = (reason, extra = {}) => socket.emit("visitor:message_rejected", { reason, ...extra });
+
   // ── visitor:join ────────────────────────────────────────────────────────────
   // Visitor joins (or creates) their conversation room.
   // Payload: { conversationId? } — optional if resuming
   socket.on("visitor:join", async ({ conversationId } = {}) => {
     try {
+      if (!eventAllowed()) return;
       if (conversationId) {
         if (!(await ownsConversation(conversationId))) return;
 
@@ -68,16 +80,28 @@ const visitorHandler = (io, socket) => {
   // ── visitor:message ──────────────────────────────────────────────────────────
   // Visitor sends a message. Creates a conversation if one doesn't exist.
   // Payload: { content, widgetId, conversationId? }
-  socket.on("visitor:message", async ({ content, widgetId, conversationId }) => {
+  socket.on("visitor:message", async ({ content, widgetId, conversationId, clientId } = {}) => {
+    // `clientId` is the widget's temp id for its optimistic bubble; it is only ever
+    // echoed back in a rejection so the widget can un-render the right message.
+    const cid = typeof clientId === "string" ? clientId.slice(0, 64) : undefined;
+    const rej = (reason, extra) => reject(reason, { ...extra, ...(cid ? { clientId: cid } : {}) });
     try {
       if (typeof content !== "string" || !content.trim()) return;
+      if (content.length > flood.MAX_MESSAGE_CHARS) return rej("too_long", { max: flood.MAX_MESSAGE_CHARS });
       if (!isWidgetId(widgetId)) return;
+      // Flood control, cheapest check first (memory only, before any DB work). Keyed
+      // by the VISITOR so reconnecting doesn't reset it.
+      const perVisitor = flood.visitorMessage(socket.visitorId);
+      if (!perVisitor.ok) return rej("rate_limited", { retryAfterMs: perVisitor.retryAfterMs });
       if (conversationId !== undefined && conversationId !== null && !isObjectIdString(conversationId)) return;
 
       const property = await Property.findOne({ widgetId, isActive: true });
       if (!property) return;
       // The token was issued for one property; it can't be used to post to another.
       if (socket.propertyId && String(property._id) !== String(socket.propertyId)) return;
+      // Backstop: a swarm of minted visitors can't collectively flood one property.
+      const perProperty = flood.propertyMessage(String(property._id));
+      if (!perProperty.ok) return rej("rate_limited", { retryAfterMs: perProperty.retryAfterMs });
 
       const visitor = await Visitor.findOne({
         visitorId: socket.visitorId,
@@ -96,8 +120,13 @@ const visitorHandler = (io, socket) => {
       }
 
       let isNewConvo = false;
+      let shouldNotify = true; // a brand-new conversation always notifies; see the claim below for existing ones
       // Create a new conversation if none exists or provided one is closed
       if (!convo) {
+        // Every new conversation notifies the whole tenant, so creating them is capped
+        // far tighter than messages (a visitor can still have several — audit F-16).
+        const perConvo = flood.visitorNewConversation(socket.visitorId);
+        if (!perConvo.ok) return rej("too_many_conversations", { retryAfterMs: perConvo.retryAfterMs });
         convo = await Conversation.create({
           visitorId: visitor._id,
           propertyId: property._id,
@@ -105,6 +134,7 @@ const visitorHandler = (io, socket) => {
           status: "pending",
           subject: content.substring(0, 100), // first message = subject
           unreadByAgent: 1,
+          lastAgentNotifiedAt: new Date(), // this message notifies; start the cooldown now
         });
         isNewConvo = true;
 
@@ -144,11 +174,23 @@ const visitorHandler = (io, socket) => {
           socket.currentConversationId = convo._id.toString();
         }
 
+        // Agents are emailed/pushed at most once per conversation per cooldown. The claim
+        // is one atomic conditional update, so concurrent messages notify exactly once
+        // and it holds across API instances. NOTIFY_COOLDOWN_MS=0 restores per-message.
+        const cooldown = Number(process.env.NOTIFY_COOLDOWN_MS ?? 5 * 60 * 1000);
+        const cutoff = new Date(Date.now() - cooldown);
+        const claimed = await Conversation.findOneAndUpdate(
+          { _id: convo._id, $or: [{ lastAgentNotifiedAt: null }, { lastAgentNotifiedAt: { $lte: cutoff } }] },
+          { $set: { lastAgentNotifiedAt: new Date() } },
+          { new: false }
+        ).select("_id");
+        shouldNotify = !!claimed;
+
         // ── Push notification for assigned agent if they are offline ───────────
         // Only fires when there is an assigned agent who is currently offline.
         // New conversations (no assignedAgentId) are handled via the onlineAgent
         // block below — all offline agents get notified there instead.
-        if (convo.assignedAgentId) {
+        if (shouldNotify && convo.assignedAgentId) {
           const assignedAgent = await Agent.findOne({
             _id: convo.assignedAgentId,
             isOnline: false,
@@ -214,7 +256,7 @@ const visitorHandler = (io, socket) => {
         status: "active",
       });
 
-      if (!onlineAgent) {
+      if (!onlineAgent && shouldNotify) {
         // Fetch all offline active agents with their FCM tokens + email
         const offlineAgents = await Agent.find({
           tenantId: property.tenantId,
@@ -303,6 +345,7 @@ const visitorHandler = (io, socket) => {
   // Payload: { conversationId, isTyping }
   socket.on("visitor:typing", async ({ conversationId, isTyping } = {}) => {
     try {
+      if (!eventAllowed()) return;
       if (!(await ownsConversation(conversationId))) return;
       socket.to(conversationRoom(conversationId)).emit("visitor:typing", {
         conversationId,
@@ -316,6 +359,7 @@ const visitorHandler = (io, socket) => {
   // Panel open → broadcast visitor:online
   socket.on("visitor:panel_open", async ({ conversationId } = {}) => {
     try {
+      if (!eventAllowed()) return;
       if (!(await ownsConversation(conversationId))) return;
       socket.join(conversationRoom(conversationId));
       io.to(conversationRoom(conversationId)).emit("visitor:online", {
@@ -330,6 +374,7 @@ const visitorHandler = (io, socket) => {
   // Panel close → broadcast visitor:offline
   socket.on("visitor:panel_close", async ({ conversationId } = {}) => {
     try {
+      if (!eventAllowed()) return;
       if (!(await ownsConversation(conversationId))) return;
       io.to(conversationRoom(conversationId)).emit("visitor:offline", {
         conversationId,
@@ -345,6 +390,7 @@ const visitorHandler = (io, socket) => {
   // Payload: { conversationId }
   socket.on("visitor:read", async ({ conversationId } = {}) => {
     try {
+      if (!eventAllowed()) return;
       if (!(await ownsConversation(conversationId))) return;
 
       await Message.updateMany(

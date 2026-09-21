@@ -1101,6 +1101,13 @@ Send a message. Creates a new conversation if one doesn't exist.
 }
 ```
 
+> **Flood control (2026-09-21).** Limits per visitor (not per connection): a burst of 8 then 20/min; at most 3 new conversations then 6/hour; and 300/min across all visitors of one property. A refused message is **not stored** and the sender gets:
+> ```json
+> // event: visitor:message_rejected
+> { "reason": "rate_limited" | "too_many_conversations" | "too_long", "retryAfterMs": 3000, "clientId": "<echo of the payload clientId>" }
+> ```
+> Send an optional `clientId` (any string ≤ 64 chars) with the message; it is only echoed back in a rejection so the client can un-render that exact optimistic bubble. `content` is at most 5,000 characters; a socket frame over 64 KB drops the connection. Typing/presence/read events are throttled per connection (dropped silently). Offline agents are emailed/pushed at most **once per conversation per 5 minutes** (`NOTIFY_COOLDOWN_MS`) instead of on every message. The REST `POST /messages` from a visitor shares the same per-visitor limit and returns `429` `{ code: "RATE_LIMITED", retryAfterMs }` with a `Retry-After` header.
+
 **Server emits to `conversation:{id}` and `tenant:{id}`**
 ```json
 // event: message:new
@@ -1927,7 +1934,7 @@ Anti-enumeration: the API always returns `200` with the same success message reg
 
 #### 4. New Conversation Notification — on `visitor:message` (Socket.IO)
 
-Sent to **all offline agents** on the tenant when a visitor sends their first message and no agent is currently online. This avoids spamming agents who are already watching the dashboard.
+Sent to **all offline agents** on the tenant when a visitor sends their first message and no agent is currently online. This avoids spamming agents who are already watching the dashboard. Follow-up messages in the same conversation only notify again after `NOTIFY_COOLDOWN_MS` (default 5 minutes; `0` = every message) — previously *every* message emailed all offline agents.
 
 **Trigger:** `visitor.handler.js → visitor:message` (new conversation path)
 **Template:** `emailService.sendNewConversationNotification(agentEmails[], tenantName, subject, visitorMeta, conversationId)`
@@ -2098,7 +2105,7 @@ On reconnect after a disconnect, the widget uses the `since` query parameter on 
 | Event | Payload | When |
 |---|---|---|
 | `visitor:join` | `{ conversationId }` | On connect, when resuming an existing conversation |
-| `visitor:message` | `{ content, widgetId, conversationId? }` | When visitor sends a message |
+| `visitor:message` | `{ content, widgetId, conversationId?, clientId? }` | When visitor sends a message (rate-limited; see above) |
 | `visitor:typing` | `{ conversationId, isTyping: true/false }` | On textarea input (debounced 2s) |
 | `visitor:read` | `{ conversationId }` | On panel open, on panel click, after message:new |
 
