@@ -12,6 +12,10 @@ const { generalLimiter } = require("./src/middleware/rateLimiter");
 const app = express();
 const httpServer = http.createServer(app);
 
+// AI auto-reply provider (Phase A5): installed only when GEMINI_API_KEY is set; until then
+// the AI never replies. See src/services/ai/geminiAdapter.js.
+require("./src/services/ai/geminiAdapter").installGemini();
+
 // ─── Connect Database ─────────────────────────────────────────────────────────
 connectDB();
 

@@ -5,6 +5,7 @@
  */
 const cheerio = require("cheerio");
 const { safeGet, sameHost, SsrfError, FetchError, DEFAULTS } = require("./safeFetch");
+const { stripInjection } = require("../aiReplyGuard");
 
 // maxCharsPerPage keeps one huge page from consuming a property's whole chunk budget (~20 kB ≈ 10 chunks).
 const LIMITS = { maxPages: 30, maxDepth: 2, totalMs: 30000, maxBytes: DEFAULTS.maxBytes, minTextChars: 40, maxCharsPerPage: 20000 };
@@ -135,7 +136,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
       if (!isHtml(res.headers)) { skipped.push({ url, reason: "not a web page" }); continue; }
       const extracted = extractPage(decode(res.body, res.headers), res.url);
       const { title, links } = extracted;
-      let text = extracted.text;
+      let text = stripInjection(extracted.text); // third-party page text: drop lines that read as instructions to an AI
       if (text.length > L.maxCharsPerPage) { text = text.slice(0, text.lastIndexOf(" ", L.maxCharsPerPage) > 0 ? text.lastIndexOf(" ", L.maxCharsPerPage) : L.maxCharsPerPage); truncated = true; }
       // Dedupe on whitespace-normalised text: the same page reached by two URLs rarely matches byte for byte.
       const key = text.replace(/\s+/g, " ").toLowerCase();

@@ -26,12 +26,17 @@ const cfg = () => ({
   timeoutMs: num(process.env.AI_TIMEOUT_MS, 20000),
 });
 
+// A visitor asking for a person should get the human-handoff message, not a model's attempt to be helpful.
+// Deterministic (no model call, no credit), so it doesn't depend on which model is installed.
+const HUMAN_REQUEST = /\b(real|live|actual)\s+(person|human|agent|someone)\b|\b(speak|talk|chat|connect|transfer|escalate)\b[^.?!]{0,40}\b(person|human|agent|representative|manager|staff|someone|owner)\b|\b(human|person|agent|representative)\s+(please|now)\b|\bcustomer (service|care|support) (agent|rep)/i;
+const wantsHuman = (text) => HUMAN_REQUEST.test(String(text || ""));
+
 const agentOnline = (tenantId) => Agent.exists({ tenantId, isOnline: true, status: "active" });
 
-const postAiMessage = async ({ io, convo, tenantId, content, kind }) => {
+const postAiMessage = async ({ io, convo, tenantId, content, kind, usage = null }) => {
   const msg = await Message.create({
     conversationId: convo._id, tenantId, senderId: "ai", senderType: "agent", type: "text",
-    content, isRead: false, isAi: true, aiKind: kind,
+    content, isRead: false, isAi: true, aiKind: kind, ...(usage ? { aiUsage: usage } : {}),
   });
   await Conversation.findByIdAndUpdate(convo._id, { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() });
   // One chained emit (Socket.IO dedupes recipients across rooms) — see audit F-01.
@@ -94,7 +99,7 @@ const maybeReply = async ({ io, property, conversationId, content }) => {
       await postAiMessage({ io, convo, tenantId, content: fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
       return { handled: true, kind: "fallback" };
     };
-    if (!excerpts.length) return fallback();
+    if (!excerpts.length || wantsHuman(content)) return fallback();
 
     // ── reserve a credit, call the model ────────────────────────────────────
     reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
@@ -125,7 +130,7 @@ const maybeReply = async ({ io, property, conversationId, content }) => {
       return { handled: false, reason: "handoff" };
     }
 
-    await postAiMessage({ io, convo, tenantId, content: out.text, kind: "answer" });
+    await postAiMessage({ io, convo, tenantId, content: out.text, kind: "answer", usage: out.usage || null });
     reservation = null; // consumed
     return { handled: true, kind: "answer" };
   } catch (err) {

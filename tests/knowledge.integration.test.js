@@ -122,7 +122,9 @@ test("control characters in uploads are neutralised", () => {
 
 test("tokenizer: stopwords dropped, plural/verb forms match", () => {
   const { tokenize } = require("../src/services/knowledge/tokenize");
-  assert.deepEqual(tokenize("How do I get a refund?"), ["get", "refund"]);
+  assert.deepEqual(tokenize("How do I get a refund?"), ["refund"]);
+  assert.deepEqual(tokenize("I also want to know about any prizes, don't you?"), ["priz"], "conversational filler and apostrophe stubs are dropped");
+  for (const [a, b] of [["price", "prices"], ["prices", "priced"], ["size", "sizes"], ["box", "boxes"], ["match", "matches"], ["delivery", "deliveries"], ["ship", "shipping"], ["offer", "offered"], ["delivery", "deliver"], ["deliver", "delivered"], ["deliveries", "delivering"], ["policy", "policies"], ["warranty", "warranties"]]) assert.deepEqual(tokenize(a), tokenize(b), `${a} ~ ${b}`);
   assert.deepEqual(tokenize("shipping ships shipped"), ["ship", "ship", "ship"]);
   assert.deepEqual(tokenize("Refunds refunded"), ["refund", "refund"]);
 });

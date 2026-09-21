@@ -29,6 +29,7 @@ process.env.JWT_REFRESH_EXPIRES = "7d";
 process.env.APP_URL = `http://localhost:${TEST_PORT}`;
 process.env.APP_NAME = "ChatFlow";
 process.env.AI_MIN_INTERVAL_MS = "0";
+process.env.GEMINI_API_KEY = ""; // never let a real key from a developer .env reach tests (dotenv does not override set vars)
 process.env.SUPER_ADMIN_TOKEN = "test-admin-token-0123456789";
 process.env.EMAIL_SERVICE_URL = "http://127.0.0.1:1"; // deliberately unreachable — fire-and-forget
 process.env.EMAIL_API_KEY = "test";
