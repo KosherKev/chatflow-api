@@ -31,6 +31,10 @@ const resetPasswordValidation = [
     .withMessage("Password must be at least 8 characters"),
 ];
 
+const ssoExchangeValidation = [
+  body("code").notEmpty().withMessage("code is required"),
+];
+
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
 // POST /api/v1/auth/register
@@ -50,5 +54,10 @@ router.post("/forgot-password", authLimiter, forgotPasswordValidation, authContr
 
 // POST /api/v1/auth/reset-password
 router.post("/reset-password", authLimiter, resetPasswordValidation, authController.resetPassword);
+
+// POST /api/v1/auth/sso-exchange (public — federated login handoff from Texify)
+// Rate-limited alongside the other auth-adjacent routes since it's a code
+// (credential-like) exchange endpoint susceptible to guessing.
+router.post("/sso-exchange", authLimiter, ssoExchangeValidation, authController.ssoExchange);
 
 module.exports = router;

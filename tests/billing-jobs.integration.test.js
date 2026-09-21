@@ -109,7 +109,7 @@ const reconcileOnly = async (ids, opts = {}) => {
 test("internal endpoints fail closed: 503 unset, 401 missing/wrong, tenant/admin credentials don't work, GET isn't a route", async () => {
   const t = await newTenant();
   for (const p of ["reconcile", "expire"]) {
-    const url = `/api/v1/internal/billing/${p}`;
+    const url = `/api/v1/cron/billing/${p}`;
     assert.equal((await request(app).post(url)).status, 401);
     assert.equal((await request(app).post(url).set({ "x-cron-secret": "wrong-secret-wrong-secret" })).status, 401);
     assert.equal((await request(app).post(url).set("Authorization", `Bearer ${t.token}`)).status, 401);
@@ -119,7 +119,7 @@ test("internal endpoints fail closed: 503 unset, 401 missing/wrong, tenant/admin
   }
   const saved = process.env.CRON_SECRET;
   delete process.env.CRON_SECRET;
-  assert.equal((await request(app).post("/api/v1/internal/billing/expire").set(CRON)).status, 503);
+  assert.equal((await request(app).post("/api/v1/cron/billing/expire").set(CRON)).status, 503);
   process.env.CRON_SECRET = saved;
 });
 
@@ -288,7 +288,7 @@ test("expiry: two overlapping runs send each notice once", async () => {
 
 test("expiry endpoint end-to-end: downgrades a lapsed tenant and reports counts (email service unreachable → retried, not lost)", async () => {
   const t = await newTenant(proIn(-5 * DAY));
-  const res = await request(app).post("/api/v1/internal/billing/expire").set(CRON);
+  const res = await request(app).post("/api/v1/cron/billing/expire").set(CRON);
   assert.equal(res.status, 200);
   assert.ok(res.body.data.emailFailures >= 1);
   assert.equal((await Tenant().findById(t.tenantId)).plan, "pro", "no email could be sent, so tidy-up waits");

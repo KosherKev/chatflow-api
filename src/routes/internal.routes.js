@@ -1,29 +1,17 @@
 const express = require("express");
 const router = express.Router();
-const { cronAuth } = require("../middleware/cronAuth.middleware");
-const billingJobs = require("../services/billingJobs.service");
-const { success, error } = require("../utils/apiResponse");
+const { body } = require("express-validator");
+const internalController = require("../controllers/internal.controller");
+const internalAuth = require("../middleware/internalAuth.middleware");
 
-router.use(cronAuth);
+// All internal routes require the shared-secret header (server-to-server only)
+router.use(internalAuth);
 
-// POST /api/v1/internal/billing/reconcile — every ~5 min (cron-job.org)
-router.post("/billing/reconcile", async (req, res) => {
-  try {
-    return success(res, await billingJobs.reconcilePayments(), "Reconcile complete");
-  } catch (err) {
-    console.error("reconcile job error:", err);
-    return error(res, "Reconcile failed");
-  }
-});
-
-// POST /api/v1/internal/billing/expire — hourly is plenty (cron-job.org)
-router.post("/billing/expire", async (req, res) => {
-  try {
-    return success(res, await billingJobs.runExpiry(), "Expiry run complete");
-  } catch (err) {
-    console.error("expiry job error:", err);
-    return error(res, "Expiry run failed");
-  }
-});
+// POST /api/v1/internal/federated-token
+router.post(
+  "/federated-token",
+  [body("tenantEmail").isEmail().withMessage("Valid tenantEmail is required")],
+  internalController.issueFederatedToken
+);
 
 module.exports = router;

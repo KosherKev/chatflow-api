@@ -604,7 +604,9 @@ List all agents for the tenant. Restricted to `owner` and `admin` roles.
 ---
 
 ### `POST /api/v1/agents/invite`
-Invite a new agent by email. Creates a `pending` agent record and returns an invite token.
+Invite a new agent by email. Creates a `pending` agent record and emails an invite link
+containing the invite token (the token is not returned in the API response body — it is
+delivered exclusively via email).
 Enforces free plan limit of 3 agents total (including owner).
 
 > **Phase 8 note:** In production this will send an email with the invite link. In development the token is logged to the console.
@@ -641,8 +643,7 @@ Enforces free plan limit of 3 agents total (including owner).
       "lastSeen": null,
       "createdAt": "2026-02-25T17:54:16.285Z",
       "updatedAt": "2026-02-25T17:54:16.285Z"
-    },
-    "inviteToken": "<jwt_invite_token>"
+    }
   }
 }
 ```
@@ -2183,4 +2184,124 @@ All 9 E2E steps passed ✅
 
 ---
 
-*Last updated: Phase 9 — Embed Widget (chatflow.js)*
+## Federated Login — Texify SSO Handoff
+
+Redeem-once SSO handoff so a logged-in Texify user can open a linked ChatFlow
+account without re-entering credentials. Not a merged-account system — no
+shared session or shared password, just a short-lived server-to-server code
+exchange. Texify's api backend links stay entirely in Texify's own database
+(`AccountLink` model); ChatFlow never stores anything about the link itself.
+
+### `POST /api/v1/internal/federated-token`
+Internal, server-to-server only — called by Texify's `api` backend, never a
+browser. Protected by a shared-secret header instead of CORS/JWT.
+
+**Headers**
+```
+X-Internal-Secret: <shared secret — must match Texify's CHATFLOW_INTERNAL_SECRET>
+```
+
+**Request Body**
+```json
+{
+  "tenantEmail": "owner@example.com"
+}
+```
+
+Looks up a Tenant (owner) or Agent by email. If found, issues a single-use,
+2-minute opaque redeem code (in-memory store — see
+`src/utils/federatedTokenStore.js`; a restart wipes unredeemed codes, an
+accepted tradeoff mirroring Texify's own idempotency store).
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Federated token issued",
+  "data": { "code": "<opaque redeem code>" }
+}
+```
+
+**Response `401`** — missing/incorrect `X-Internal-Secret` header.
+
+**Response `404`** — no matching Tenant/Agent for `tenantEmail`. Distinct
+`not_linked` code so the Texify side can render "no ChatFlow account linked
+yet" instead of a raw error:
+```json
+{
+  "status": "error",
+  "code": "not_linked",
+  "message": "No ChatFlow account found for this email"
+}
+```
+
+---
+
+### `POST /api/v1/auth/sso-exchange`
+Public. Redeems a code minted by `/api/v1/internal/federated-token` above and
+returns the same token shape as `/api/v1/auth/login` (reuses the login
+controller's `buildTokens()` helper — no duplicated token-issuance logic).
+Rate-limited alongside the other auth-adjacent routes (`authLimiter`).
+
+**Request Body**
+```json
+{
+  "code": "<opaque redeem code>"
+}
+```
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "message": "Login successful",
+  "data": {
+    "user": { "...": "same shape as /auth/login" },
+    "userType": "tenant",
+    "accessToken": "<jwt_access_token>",
+    "refreshToken": "<jwt_refresh_token>"
+  }
+}
+```
+
+**Response `401`** — code missing, unknown, expired (>2 min), or already used
+(single-use enforced — redeeming deletes the code immediately regardless of
+outcome).
+
+> **Note:** This endpoint only performs the exchange. The ChatFlow web
+> dashboard's own `/sso?code=...` landing route (separate task, not built
+> here) is expected to call this endpoint from its own backend-for-frontend
+> once it exists, then store the returned tokens the same way a normal login
+> would.
+
+---
+
+*Last updated: Federated Login — Texify SSO Handoff*
+
+---
+
+## Billing (Pro plan) — `/api/v1/billing`
+
+Owner/admin only (Bearer JWT). Billing returns `503 BILLING_UNAVAILABLE` until prices and Conduit credentials are configured. Amounts are integer **pesewas**, set server-side from `BILLING_PRICES_PESEWAS`; the client only chooses a `term`.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/billing/plans` | Price list, payment methods, and `current` `{ plan, planExpiresAt, effectivePlan, proEndsAt }` |
+| POST | `/billing/checkout` | Header `Idempotency-Key` (8–100 chars) required. Body `{ term: "1m"\|"3m"\|"12m", method: "momo"\|"card", phone?, network?: "MTN"\|"TELECEL"\|"AT" }`. `201 { payment }`. Errors: `409 PAYMENT_IN_PROGRESS`, `409 ALREADY_PRO_NO_EXPIRY`, `422 PAYMENT_REJECTED`, `502 PROVIDER_UNAVAILABLE` (retryable, same key is safe) |
+| POST | `/billing/checkout/:paymentId/otp` | `{ otpCode }` — only when status is `otp_required` (`422 INVALID_OTP`) |
+| GET | `/billing/payments`, `/billing/payments/:paymentId` | History and receipts (`receiptNo`) |
+| POST | `/billing/payments/:paymentId/refresh` | Polls Conduit and applies the outcome (fallback if a webhook is late; can take several seconds) |
+
+Payment `status`: `initiated → otp_required? → processing → completed \| failed \| expired \| needs_review`.
+
+### `POST /api/v1/webhooks/conduit`
+Server-to-server from Conduit; raw body, `X-Conduit-Signature` (HMAC-SHA256, `CONDUIT_WEBHOOK_SECRET`). Handles `payment.completed` / `payment.failed`; bad signature → 401, everything else → 200.
+
+### Scheduler jobs — `POST /api/v1/cron/billing/{reconcile,expire}`
+Header `x-cron-secret: <CRON_SECRET>` (503 if unset). Called by cron-job.org; see `PAYMENTS_PLAN.md` §13. (Not to be confused with `/api/v1/internal/*`, which is the Texify server-to-server surface guarded by `X-Internal-Secret`.)
+
+### Operator admin API — `/api/v1/admin`
+Header `x-admin-token: <SUPER_ADMIN_TOKEN>` (503 if unset). `GET /admin/tenants?email=`, `GET /admin/tenants/:id/billing` (plan state, `planChanges`, `payments`), `PATCH /admin/tenants/:id/plan` `{ plan, planExpiresAt?, reason }` (reason required; audited in `PlanChange`).
+
+## Agent property scoping (Pro) — `PUT /api/v1/agents/:agentId/properties`
+`{ propertyIds: [] }` (owner/admin, Pro; `[]` = all properties). A scoped agent can view every property's conversations but cannot be assigned to others: assignment attempts return `403 AGENT_NOT_SCOPED_TO_PROPERTY` with a readable message (socket: `conversation:assign_failed { code, reason }`).

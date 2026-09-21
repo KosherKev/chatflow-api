@@ -96,9 +96,15 @@ const inviteAgent = async (req, res) => {
     const tenant = await Tenant.findById(tenantId).select("name");
     emailService.sendAgentInvite(email, name, tenant?.name || "Your Team", inviteToken);
 
+    // NOTE: inviteToken is intentionally NOT included in the response body —
+    // it is delivered exclusively via the invite email (see
+    // emailService.sendAgentInvite above). Returning it here would widen the
+    // token's exposure surface (e.g. into API/response-body logging or
+    // monitoring tools) beyond the intended single email channel.
+    // (Production audit finding #33.)
     return created(
       res,
-      { agent: agent.toSafeObject(), inviteToken },
+      { agent: agent.toSafeObject() },
       "Invite sent successfully"
     );
   } catch (err) {
