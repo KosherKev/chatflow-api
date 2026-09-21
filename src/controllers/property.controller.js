@@ -1,6 +1,7 @@
 const { validationResult } = require("express-validator");
 const Property = require("../models/Property");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
+const { getEffectivePlanForRequest } = require("../services/entitlement.service");
 
 // helper — resolve tenantId from either tenant or agent on req
 const resolveTenantId = (req) => (req.tenant?._id || req.agent?.tenantId).toString();
@@ -108,9 +109,7 @@ const updateProperty = async (req, res) => {
     const tenantId = resolveTenantId(req);
     // An admin agent's req has no req.tenant — resolve the plan from the
     // tenant record so admins on a Pro account aren't treated as Free.
-    const plan = req.tenant?.plan ||
-      (await require("../models/Tenant").findById(tenantId).select("plan"))?.plan ||
-      "free";
+    const plan = await getEffectivePlanForRequest(req);
 
     const property = await Property.findOne({ _id: req.params.propertyId, tenantId });
     if (!property) return notFound(res, "Property not found");

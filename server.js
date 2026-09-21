@@ -85,6 +85,7 @@ app.use("/api/v1/agents", restrictedCors, generalLimiter, require("./src/routes/
 app.use("/api/v1/widget", openCors, generalLimiter, require("./src/routes/widget.routes"));
 app.use("/api/v1/conversations", restrictedCors, generalLimiter, require("./src/routes/conversation.routes"));
 app.use("/api/v1/messages", restrictedCors, generalLimiter, require("./src/routes/message.routes"));
+app.use("/api/v1/admin", restrictedCors, generalLimiter, require("./src/routes/admin.routes"));
 app.use("/api/v1/upload", openCors, generalLimiter, require("./src/routes/upload.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────

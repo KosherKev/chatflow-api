@@ -8,7 +8,7 @@
  * unaffected. Scoping is inert unless the tenant is on the Pro plan.
  */
 const Agent = require("../models/Agent");
-const Tenant = require("../models/Tenant");
+const { getEffectivePlan } = require("./entitlement.service");
 const Property = require("../models/Property");
 
 const CODES = {
@@ -29,8 +29,7 @@ const checkAgentAssignable = async ({ agentId, tenantId, propertyId }) => {
   if (scope.length === 0 || !propertyId) return { ok: true, agent };
   if (scope.includes(String(propertyId))) return { ok: true, agent };
 
-  const tenant = await Tenant.findById(tenantId).select("plan");
-  if (tenant?.plan !== "pro") return { ok: true, agent }; // scoping is a Pro feature
+  if ((await getEffectivePlan(tenantId)) !== "pro") return { ok: true, agent }; // scoping is a Pro feature
 
   const property = await Property.findById(propertyId).select("name");
   const allowed = await Property.find({ _id: { $in: scope } }).select("name");

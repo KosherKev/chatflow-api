@@ -75,6 +75,11 @@ tenantSchema.methods.toSafeObject = function () {
   delete obj.tokenVersion;
   delete obj.passwordResetToken;
   delete obj.passwordResetExpires;
+  // What clients should actually gate UI on (expiry + grace applied), so a
+  // lapsed tenant doesn't look Pro until a background job catches up.
+  const ent = require("../services/entitlement.service");
+  obj.effectivePlan = ent.effectivePlan(this);
+  obj.proEndsAt = ent.proEndsAt(this);
   return obj;
 };
 
