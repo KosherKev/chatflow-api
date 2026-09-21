@@ -1,0 +1,256 @@
+/**
+ * Regression coverage for the widget feature set built in
+ * AUDIT_2026-09-21.md §7 (F-14 end-chat, F-15 report-an-issue, F-16
+ * multi-conversation support):
+ *
+ *   - A visitor can have more than one simultaneous pending/open
+ *     conversation for the same property (F-16's premise — nothing in the
+ *     backend actually prevented this; the limitation was entirely in the
+ *     widget's single-conversation-slot UI, now rebuilt).
+ *   - visitor:close (new) lets a visitor end their own conversation, mirrors
+ *     agent:close, and is rejected for a conversation that isn't theirs.
+ *   - POST /widget/report (new) accepts a visitor's issue report.
+ *
+ * Same infra pattern as messaging.integration.test.js.
+ *
+ * Run with: npm test
+ */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+let MongoMemoryServer;
+try {
+  ({ MongoMemoryServer } = require("mongodb-memory-server"));
+} catch {
+  console.error(
+    "mongodb-memory-server not installed — run `npm install` (devDependencies) first."
+  );
+  process.exit(1);
+}
+
+const TEST_PORT = 58735;
+
+process.env.NODE_ENV = "development";
+process.env.PORT = String(TEST_PORT);
+process.env.CLIENT_URL = "http://allowed.example.test";
+process.env.JWT_ACCESS_SECRET = "test-access-secret-widget";
+process.env.JWT_REFRESH_SECRET = "test-refresh-secret-widget";
+process.env.JWT_ACCESS_EXPIRES = "15m";
+process.env.JWT_REFRESH_EXPIRES = "7d";
+process.env.APP_URL = `http://localhost:${TEST_PORT}`;
+process.env.APP_NAME = "ChatFlow";
+process.env.EMAIL_SERVICE_URL = "http://127.0.0.1:1"; // deliberately unreachable — fire-and-forget
+process.env.EMAIL_API_KEY = "test";
+process.env.TRUST_PROXY = "loopback";
+process.env.RATE_LIMIT_AUTH_WINDOW_MS = "60000";
+process.env.RATE_LIMIT_AUTH_MAX = "1000";
+process.env.RATE_LIMIT_GENERAL_WINDOW_MS = "60000";
+process.env.RATE_LIMIT_GENERAL_MAX = "1000";
+
+let mongod;
+let app;
+let request;
+let mongoose;
+let Client;
+
+test.before(async () => {
+  mongod = await MongoMemoryServer.create({ binary: { version: "6.0.14" } });
+  process.env.MONGO_URI = mongod.getUri("chatflow_widget_test");
+
+  ({ app } = require(path.join(__dirname, "..", "server.js")));
+  request = require("supertest");
+  mongoose = require("mongoose");
+  ({ io: Client } = require("socket.io-client"));
+
+  await new Promise((resolve, reject) => {
+    if (mongoose.connection.readyState === 1) return resolve();
+    mongoose.connection.once("connected", resolve);
+    mongoose.connection.once("error", reject);
+    setTimeout(() => reject(new Error("Mongo connection timed out")), 15000);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+});
+
+test.after(async () => {
+  await mongoose.disconnect();
+  if (mongod) await mongod.stop();
+  setImmediate(() => process.exit(0));
+});
+
+async function setupTenantPropertyVisitor() {
+  const email = `owner-${Date.now()}-${Math.random().toString(36).slice(2)}@example.test`;
+  const registerRes = await request(app)
+    .post("/api/v1/auth/register")
+    .send({ name: "Widget Test Owner", email, password: "correcthorse1" });
+  const tenantToken = registerRes.body.data.accessToken;
+  const tenantId = registerRes.body.data.tenant._id;
+
+  const propRes = await request(app)
+    .post("/api/v1/properties")
+    .set("Authorization", `Bearer ${tenantToken}`)
+    .send({ name: "Test Site" });
+  const widgetId = propRes.body.data.property.widgetId;
+  const propertyId = propRes.body.data.property._id;
+
+  const visitorRes = await request(app)
+    .post("/api/v1/widget/visitor")
+    .send({ widgetId });
+  const visitorToken = visitorRes.body.data.visitorToken;
+  const visitorIdStr = visitorRes.body.data.visitor.visitorId;
+
+  return { tenantToken, tenantId, widgetId, propertyId, visitorToken, visitorIdStr };
+}
+
+// ─── F-16 — a visitor can have more than one active conversation ───────────
+
+test("F-16: a visitor can have two simultaneous pending conversations on the same property", async () => {
+  const { tenantId, propertyId, visitorIdStr } = await setupTenantPropertyVisitor();
+
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const visitor = await Visitor.findOne({ visitorId: visitorIdStr });
+
+  const convoA = await Conversation.create({
+    visitorId: visitor._id, propertyId, tenantId, status: "pending", subject: "First topic",
+  });
+  const convoB = await Conversation.create({
+    visitorId: visitor._id, propertyId, tenantId, status: "open", subject: "Second topic",
+  });
+
+  assert.notEqual(convoA._id.toString(), convoB._id.toString());
+
+  const listRes = await request(app)
+    .get("/api/v1/widget/conversations")
+    .set("Authorization", `Bearer ${(await setupTokenFor(visitor, propertyId))}`);
+  // (token above is a fresh one for the same visitor+property — see helper)
+  assert.equal(listRes.status, 200);
+  const ids = listRes.body.data.conversations.map((c) => c._id.toString());
+  assert.ok(ids.includes(convoA._id.toString()), "list should include the first conversation");
+  assert.ok(ids.includes(convoB._id.toString()), "list should include the second conversation");
+});
+
+// Re-mints a visitor token for an already-registered visitor by re-hitting
+// POST /widget/visitor with the same visitorId — mirrors how the widget
+// itself resumes identity across page loads.
+async function setupTokenFor(visitor, propertyId) {
+  const Property = require("../src/models/Property");
+  const property = await Property.findById(propertyId).select("widgetId");
+  const res = await request(app)
+    .post("/api/v1/widget/visitor")
+    .send({ widgetId: property.widgetId, visitorId: visitor.visitorId });
+  return res.body.data.visitorToken;
+}
+
+// ─── F-14 — visitor:close ───────────────────────────────────────────────────
+
+test("F-14: visitor:close ends the visitor's own conversation and broadcasts conversation:closed", async () => {
+  const { tenantId, propertyId, visitorToken, visitorIdStr } = await setupTenantPropertyVisitor();
+
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const visitor = await Visitor.findOne({ visitorId: visitorIdStr });
+  const convo = await Conversation.create({
+    visitorId: visitor._id, propertyId, tenantId, status: "open", subject: "to be closed",
+  });
+
+  const visitorSocket = Client(`http://localhost:${TEST_PORT}`, {
+    auth: { token: visitorToken },
+    transports: ["websocket"],
+    reconnection: false,
+  });
+
+  const closedEvents = [];
+  visitorSocket.on("conversation:closed", (data) => closedEvents.push(data));
+
+  await new Promise((resolve, reject) => {
+    visitorSocket.on("connect", resolve);
+    visitorSocket.on("connect_error", (err) => reject(new Error(err.message)));
+    setTimeout(() => reject(new Error("visitor connect timeout")), 5000);
+  });
+
+  visitorSocket.emit("visitor:join", { conversationId: convo._id.toString() });
+  await new Promise((resolve) => visitorSocket.once("visitor:joined", resolve));
+
+  visitorSocket.emit("visitor:close", { conversationId: convo._id.toString() });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+
+  visitorSocket.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.equal(closedEvents.length, 1);
+  assert.equal(closedEvents[0].conversationId, convo._id.toString());
+  assert.equal(closedEvents[0].closedBy, "visitor");
+
+  const updated = await Conversation.findById(convo._id);
+  assert.equal(updated.status, "closed");
+  assert.ok(updated.closedAt);
+});
+
+test("F-14: visitor:close is a no-op for a conversation that isn't the visitor's own", async () => {
+  const setupA = await setupTenantPropertyVisitor();
+  const setupB = await setupTenantPropertyVisitor();
+
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const visitorA = await Visitor.findOne({ visitorId: setupA.visitorIdStr });
+  const convoOfB = await Conversation.create({
+    visitorId: (await Visitor.findOne({ visitorId: setupB.visitorIdStr }))._id,
+    propertyId: setupB.propertyId,
+    tenantId: setupB.tenantId,
+    status: "open",
+    subject: "belongs to visitor B",
+  });
+
+  const socketA = Client(`http://localhost:${TEST_PORT}`, {
+    auth: { token: setupA.visitorToken },
+    transports: ["websocket"],
+    reconnection: false,
+  });
+  await new Promise((resolve, reject) => {
+    socketA.on("connect", resolve);
+    socketA.on("connect_error", (err) => reject(new Error(err.message)));
+    setTimeout(() => reject(new Error("connect timeout")), 5000);
+  });
+
+  socketA.emit("visitor:close", { conversationId: convoOfB._id.toString() });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  socketA.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const stillOpen = await Conversation.findById(convoOfB._id);
+  assert.equal(stillOpen.status, "open", "a visitor must not be able to close another visitor's conversation");
+});
+
+// ─── F-15 — report an issue ─────────────────────────────────────────────────
+
+test("F-15: POST /widget/report accepts a visitor's issue report", async () => {
+  const { tenantId, propertyId, visitorToken, visitorIdStr } = await setupTenantPropertyVisitor();
+
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const visitor = await Visitor.findOne({ visitorId: visitorIdStr });
+  const convo = await Conversation.create({
+    visitorId: visitor._id, propertyId, tenantId, status: "open", subject: "context for the report",
+  });
+
+  const res = await request(app)
+    .post("/api/v1/widget/report")
+    .set("Authorization", `Bearer ${visitorToken}`)
+    .send({ message: "The agent never replied.", conversationId: convo._id.toString() });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, "success");
+});
+
+test("F-15: POST /widget/report rejects an empty message", async () => {
+  const { visitorToken } = await setupTenantPropertyVisitor();
+
+  const res = await request(app)
+    .post("/api/v1/widget/report")
+    .set("Authorization", `Bearer ${visitorToken}`)
+    .send({ message: "   " });
+
+  assert.equal(res.status, 400);
+});
