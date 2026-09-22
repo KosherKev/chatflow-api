@@ -12,6 +12,7 @@ const {
 } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
 const cloudinaryService = require("../services/cloudinary.service");
+const notificationBadge = require("../services/notificationBadge.service");
 const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
 // helper — resolve tenantId from req (owner tenant or agent)
@@ -450,6 +451,22 @@ const removeAvatar = async (req, res) => {
   }
 };
 
+// ─── Badge Count ───────────────────────────────────────────────────────────────
+// GET /api/v1/agents/me/badge-count
+// The client calls this right after opening a conversation (which marks it
+// read server-side) to update the OS app icon badge immediately, without
+// waiting for the next push to carry a fresh count.
+const getBadgeCount = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const count = await notificationBadge.getBadgeCount(tenantId);
+    return success(res, { count });
+  } catch (err) {
+    console.error("getBadgeCount error:", err);
+    return error(res);
+  }
+};
+
 // ─── Module exports ───────────────────────────────────────────────────────────
 
 module.exports = {
@@ -465,4 +482,5 @@ module.exports = {
   unregisterFcmToken,
   updateAvatar,
   removeAvatar,
+  getBadgeCount,
 };

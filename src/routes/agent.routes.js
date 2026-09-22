@@ -57,6 +57,10 @@ router.patch("/me/avatar", agentController.updateAvatar);
 // DELETE /api/v1/agents/me/avatar — remove own profile picture
 router.delete("/me/avatar", agentController.removeAvatar);
 
+// GET /api/v1/agents/me/badge-count — total conversations awaiting a reply,
+// for the client to set its OS app icon badge right after reading a chat.
+router.get("/me/badge-count", agentController.getBadgeCount);
+
 // GET /api/v1/agents
 router.get("/", restrictTo("owner", "admin"), agentController.listAgents);
 

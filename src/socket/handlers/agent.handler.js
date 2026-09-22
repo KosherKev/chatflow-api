@@ -1,9 +1,11 @@
 const Conversation = require("../../models/Conversation");
 const Message = require("../../models/Message");
 const Agent = require("../../models/Agent");
+const Property = require("../../models/Property");
 const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
+const notificationBadge = require("../../services/notificationBadge.service");
 const { checkAgentAssignable } = require("../../services/agentScope.service");
 
 /**
@@ -293,11 +295,17 @@ const agentHandler = (io, socket) => {
           // Push — only if agent has a registered device and is offline
           if (targetAgent.fcmTokens?.length > 0 && !targetAgent.isOnline) {
             const latestToken = targetAgent.fcmTokens[targetAgent.fcmTokens.length - 1].token;
+            const [property, badgeCount] = await Promise.all([
+              Property.findById(convo.propertyId).select("name").lean(),
+              notificationBadge.getBadgeCount(socket.tenantId),
+            ]);
             fcmService.sendAssignedPush(
               latestToken,
               assigner?.name || "A team member",
               convo.subject || "New conversation",
-              conversationId
+              conversationId,
+              property?.name,
+              badgeCount
             );
           }
         }

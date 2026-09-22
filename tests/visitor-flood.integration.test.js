@@ -273,6 +273,52 @@ test("agent notifications resume once the cooldown has passed (a later message i
   } finally { mail.restore(); }
 });
 
+test("push notification shows the latest message, not the conversation's stale opening subject, and carries a real badge count", async () => {
+  const fcm = require("../src/services/fcm.service");
+  const push = spyOn(fcm, "sendNewConversationPush");
+  try {
+    const p = await newProperty();
+    await M.Agent().create({ tenantId: p.tenantId, name: "Offline", email: `off3-${Date.now()}@example.test`, role: "agent", status: "active", isOnline: false, fcmTokens: [{ token: "tok-badge" }] });
+    const v = await newVisitor(p);
+    const s = await connect(v.token);
+    s.emit("visitor:message", { content: "first message", widgetId: p.widgetId });
+    await wait(400);
+    const convo = await M.Conversation().findOne({ visitorId: v.doc._id });
+    assert.equal(push.calls.length, 1);
+    assert.equal(push.calls[0][2], "first message", "a brand-new conversation shows its own opening message");
+    assert.ok(push.calls[0][4] >= 1, `badge count should count the just-created pending conversation, got ${push.calls[0][4]}`);
+
+    // Force the cooldown to have lapsed so the next message notifies again.
+    await M.Conversation().collection.updateOne({ _id: convo._id }, { $set: { lastAgentNotifiedAt: new Date(Date.now() - 60 * 60 * 1000) } });
+    s.emit("visitor:message", { content: "actually, do you deliver to Kumasi?", widgetId: p.widgetId, conversationId: String(convo._id) });
+    await wait(500);
+
+    assert.equal(push.calls.length, 2);
+    assert.equal(push.calls[1][2], "actually, do you deliver to Kumasi?", "a follow-up notification must show the LATEST message, not convo.subject");
+    s.close();
+  } finally { push.restore(); }
+});
+
+test("push to an assigned-but-offline agent includes the property name and a real badge count", async () => {
+  const fcm = require("../src/services/fcm.service");
+  const push = spyOn(fcm, "sendNewMessagePush");
+  try {
+    const p = await newProperty();
+    const v = await newVisitor(p);
+    const agentDoc = await M.Agent().create({ tenantId: p.tenantId, name: "Assignee", email: `assignee-${Date.now()}@example.test`, role: "agent", status: "active", isOnline: false, fcmTokens: [{ token: "tok-assigned" }] });
+    const convo = await M.Conversation().create({ visitorId: v.doc._id, propertyId: p.propertyId, tenantId: p.tenantId, status: "open", subject: "existing", assignedAgentId: agentDoc._id });
+    const s = await connect(v.token);
+    s.emit("visitor:message", { content: "are you still there?", widgetId: p.widgetId, conversationId: String(convo._id) });
+    await wait(500);
+    assert.equal(push.calls.length, 1);
+    const [, , , messagePreview, , propertyName, badgeCount] = push.calls[0];
+    assert.equal(messagePreview, "are you still there?");
+    assert.equal(propertyName, "Shop", "newProperty() names the property Shop");
+    assert.ok(badgeCount >= 1);
+    s.close();
+  } finally { push.restore(); }
+});
+
 // ─── size ──────────────────────────────────────────────────────────────────
 
 test("oversize messages are rejected up front; an enormous payload drops the connection instead of being buffered", async () => {

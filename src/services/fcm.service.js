@@ -71,7 +71,7 @@ _init();
  * Send a push notification to a single FCM token.
  * Returns { ok: true, messageId } or { ok: false, error }.
  */
-const _send = async (token, notification, data = {}) => {
+const _send = async (token, notification, data = {}, badge = undefined) => {
   if (!app) return { ok: false, error: "FCM not initialised" };
   if (!token) return { ok: false, error: "No FCM token provided" };
 
@@ -91,13 +91,14 @@ const _send = async (token, notification, data = {}) => {
         notification: {
           sound: "default",
           channelId: "chatflow_messages",
+          ...(badge !== undefined ? { notificationCount: badge } : {}),
         },
       },
       apns: {
         payload: {
           aps: {
             sound: "default",
-            badge: 1,
+            ...(badge !== undefined ? { badge } : {}),
           },
         },
       },
@@ -119,7 +120,7 @@ const _send = async (token, notification, data = {}) => {
  * Send to multiple FCM tokens at once.
  * Returns array of results in the same order as tokens[].
  */
-const _sendMulticast = async (tokens, notification, data = {}) => {
+const _sendMulticast = async (tokens, notification, data = {}, badge = undefined) => {
   if (!app) return [];
   const validTokens = tokens.filter(Boolean);
   if (validTokens.length === 0) return [];
@@ -136,10 +137,14 @@ const _sendMulticast = async (tokens, notification, data = {}) => {
       ),
       android: {
         priority: "high",
-        notification: { sound: "default", channelId: "chatflow_messages" },
+        notification: {
+          sound: "default",
+          channelId: "chatflow_messages",
+          ...(badge !== undefined ? { notificationCount: badge } : {}),
+        },
       },
       apns: {
-        payload: { aps: { sound: "default", badge: 1 } },
+        payload: { aps: { sound: "default", ...(badge !== undefined ? { badge } : {}) } },
       },
     });
 
@@ -161,26 +166,30 @@ const _sendMulticast = async (tokens, notification, data = {}) => {
 // ── Public API ─────────────────────────────────────────────────────────────────
 
 /**
- * Notify an agent of a new conversation.
- * Sent to every offline agent on the tenant that has a registered FCM token.
+ * Notify an agent of a new conversation, or of a new message on a
+ * conversation no agent has picked up yet. The badge/subject params are
+ * whatever the caller most wants surfaced — a brand-new conversation passes
+ * its opening message, a follow-up passes the latest message so the
+ * notification never goes stale (see visitor.handler.js).
  *
  * @param {Array<{fcmToken: string, name: string}>} agents
- * @param {string} tenantName
- * @param {string} subject         — first message text (conversation subject)
+ * @param {string} tenantName     — actually the PROPERTY name (kept as-is to avoid a churny rename)
+ * @param {string} messagePreview — the text to show in the notification body
  * @param {string} conversationId
+ * @param {number} [badgeCount]   — total conversations awaiting a reply, for the app icon badge
  */
-const sendNewConversationPush = async (agents, tenantName, subject, conversationId) => {
+const sendNewConversationPush = async (agents, tenantName, messagePreview, conversationId, badgeCount) => {
   const tokens = agents.map((a) => a.fcmToken).filter(Boolean);
   if (tokens.length === 0) return;
 
   const title = `New chat — ${tenantName}`;
-  const body  = subject.length > 80 ? subject.substring(0, 77) + "..." : subject;
+  const body  = messagePreview.length > 80 ? messagePreview.substring(0, 77) + "..." : messagePreview;
 
   const results = await _sendMulticast(tokens, { title, body }, {
     type:           "new_conversation",
     conversationId: conversationId.toString(),
     tenantName,
-  });
+  }, badgeCount);
 
   results.forEach((r) => {
     if (!r.ok) console.error(`[FCM] new_conversation push failed for token ${r.token?.slice(0, 20)}...: ${r.error}`);
@@ -196,11 +205,13 @@ const sendNewConversationPush = async (agents, tenantName, subject, conversation
  * @param {string} visitorName    — visitor display name or "Visitor"
  * @param {string} messagePreview — truncated message content
  * @param {string} conversationId
+ * @param {string} propertyName
+ * @param {number} [badgeCount]   — total conversations awaiting a reply, for the app icon badge
  */
-const sendNewMessagePush = async (fcmToken, agentName, visitorName, messagePreview, conversationId) => {
+const sendNewMessagePush = async (fcmToken, agentName, visitorName, messagePreview, conversationId, propertyName, badgeCount) => {
   if (!fcmToken) return;
 
-  const title = `${visitorName} replied`;
+  const title = propertyName ? `${visitorName} replied — ${propertyName}` : `${visitorName} replied`;
   const body  = messagePreview.length > 80
     ? messagePreview.substring(0, 77) + "..."
     : messagePreview;
@@ -208,7 +219,7 @@ const sendNewMessagePush = async (fcmToken, agentName, visitorName, messagePrevi
   const result = await _send(fcmToken, { title, body }, {
     type:           "new_message",
     conversationId: conversationId.toString(),
-  });
+  }, badgeCount);
 
   if (!result.ok) {
     console.error(`[FCM] new_message push failed: ${result.error}`);
@@ -222,17 +233,19 @@ const sendNewMessagePush = async (fcmToken, agentName, visitorName, messagePrevi
  * @param {string} assignerName
  * @param {string} subject
  * @param {string} conversationId
+ * @param {string} propertyName
+ * @param {number} [badgeCount]   — total conversations awaiting a reply, for the app icon badge
  */
-const sendAssignedPush = async (fcmToken, assignerName, subject, conversationId) => {
+const sendAssignedPush = async (fcmToken, assignerName, subject, conversationId, propertyName, badgeCount) => {
   if (!fcmToken) return;
 
-  const title = "Conversation assigned to you";
+  const title = propertyName ? `Conversation assigned to you — ${propertyName}` : "Conversation assigned to you";
   const body  = `${assignerName} assigned: "${subject}"`;
 
   const result = await _send(fcmToken, { title, body }, {
     type:           "assigned",
     conversationId: conversationId.toString(),
-  });
+  }, badgeCount);
 
   if (!result.ok) {
     console.error(`[FCM] assigned push failed: ${result.error}`);

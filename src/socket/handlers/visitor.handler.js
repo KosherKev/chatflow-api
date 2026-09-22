@@ -7,6 +7,7 @@ const Agent = require("../../models/Agent");
 const { conversationRoom, tenantRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
+const notificationBadge = require("../../services/notificationBadge.service");
 const { isWithinOperatingHours } = require("../../utils/operatingHours");
 const aiReply = require("../../services/aiReply.orchestrator");
 const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
@@ -200,12 +201,15 @@ const visitorHandler = (io, socket) => {
           if (assignedAgent?.fcmTokens?.length > 0) {
             const visitorName = visitor.metadata?.name || "Visitor";
             const latestToken = assignedAgent.fcmTokens[assignedAgent.fcmTokens.length - 1].token;
+            const badgeCount = await notificationBadge.getBadgeCount(property.tenantId);
             fcmService.sendNewMessagePush(
               latestToken,
               null,              // agentName not needed for the notification copy
               visitorName,
               content.trim(),
-              convo._id.toString()
+              convo._id.toString(),
+              property.name,
+              badgeCount
             );
           }
         }
@@ -285,11 +289,17 @@ const visitorHandler = (io, socket) => {
             }));
 
           if (fcmAgents.length > 0) {
+            const badgeCount = await notificationBadge.getBadgeCount(property.tenantId);
+            // Always the CURRENT message, not convo.subject (the conversation's
+            // very first message) — this fires again on every cooldown-lapsed
+            // follow-up (see `shouldNotify` above), so using the stale subject
+            // showed the opening line forever instead of what was just said.
             fcmService.sendNewConversationPush(
               fcmAgents,
               property.name,
-              convo.subject || content.substring(0, 80),
-              convo._id.toString()
+              content.substring(0, 80),
+              convo._id.toString(),
+              badgeCount
             );
           }
         }
