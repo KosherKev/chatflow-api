@@ -11,6 +11,8 @@ const {
   forbidden,
 } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
+const cloudinaryService = require("../services/cloudinary.service");
+const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
 // helper — resolve tenantId from req (owner tenant or agent)
 const resolveTenantId = (req) =>
@@ -364,6 +366,90 @@ const unregisterFcmToken = async (req, res) => {
   }
 };
 
+// ─── Avatar ─────────────────────────────────────────────────────────────────
+// PATCH /api/v1/agents/me/avatar — upload/replace the caller's own profile
+// picture. Works for both a tenant owner (writes Tenant.avatar, which is what
+// GET /tenant returns) and an agent (writes Agent.avatar, returned by
+// GET /agents/me) — each identity's picture lives on the document its own
+// profile read comes from, not on a third record.
+
+// Resolves the Mongoose document that owns the caller's own avatar field.
+const resolveOwnProfileDoc = async (req) => {
+  if (req.userType === "tenant") {
+    return { doc: await Tenant.findById(req.tenant._id).select("+avatarPublicId"), label: "Tenant" };
+  }
+  return { doc: await Agent.findById(req.userId).select("+avatarPublicId"), label: "Agent" };
+};
+
+const updateAvatar = async (req, res) => {
+  try {
+    await runAvatarUpload(req, res);
+  } catch (multerErr) {
+    const tooBig = multerErr.code === "LIMIT_FILE_SIZE";
+    return res.status(tooBig ? 413 : 400).json({
+      status: "error",
+      code: tooBig ? "TOO_LARGE" : multerErr.code || "UPLOAD_ERROR",
+      message: tooBig ? "That image is too large (limit 5 MB)." : multerErr.message,
+    });
+  }
+  if (!req.file) return badRequest(res, "No image uploaded. Use field name 'file'.");
+
+  try {
+    const tenantId = resolveTenantId(req);
+    const { doc, label } = await resolveOwnProfileDoc(req);
+    if (!doc) return notFound(res, `${label} not found`);
+
+    const cloudResult = await cloudinaryService.uploadToCloudinary(
+      req.file.buffer,
+      req.file.mimetype,
+      tenantId,
+      req.file.originalname
+    );
+
+    const oldPublicId = doc.avatarPublicId;
+    doc.avatar = cloudResult.secure_url;
+    doc.avatarPublicId = cloudResult.public_id;
+    await doc.save();
+
+    // Best-effort cleanup of the replaced image — never blocks the response.
+    if (oldPublicId) {
+      cloudinaryService.deleteFromCloudinary(oldPublicId, "image/jpeg").catch((e) => {
+        console.warn("updateAvatar: old avatar cleanup failed:", e.message);
+      });
+    }
+
+    console.log(`[Avatar] Updated for ${label.toLowerCase()} ${doc._id}`);
+    return success(res, { avatar: doc.avatar }, "Avatar updated");
+  } catch (err) {
+    console.error("updateAvatar error:", err);
+    return error(res);
+  }
+};
+
+// DELETE /api/v1/agents/me/avatar — remove the caller's own profile picture.
+const removeAvatar = async (req, res) => {
+  try {
+    const { doc, label } = await resolveOwnProfileDoc(req);
+    if (!doc) return notFound(res, `${label} not found`);
+
+    const oldPublicId = doc.avatarPublicId;
+    doc.avatar = null;
+    doc.avatarPublicId = null;
+    await doc.save();
+
+    if (oldPublicId) {
+      cloudinaryService.deleteFromCloudinary(oldPublicId, "image/jpeg").catch((e) => {
+        console.warn("removeAvatar: cleanup failed:", e.message);
+      });
+    }
+
+    return success(res, {}, "Avatar removed");
+  } catch (err) {
+    console.error("removeAvatar error:", err);
+    return error(res);
+  }
+};
+
 // ─── Module exports ───────────────────────────────────────────────────────────
 
 module.exports = {
@@ -377,4 +463,6 @@ module.exports = {
   getMe,
   registerFcmToken,
   unregisterFcmToken,
+  updateAvatar,
+  removeAvatar,
 };

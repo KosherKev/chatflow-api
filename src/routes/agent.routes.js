@@ -49,6 +49,14 @@ router.delete(
   agentController.unregisterFcmToken
 );
 
+// PATCH /api/v1/agents/me/avatar — upload/replace own profile picture
+// (multipart, field "file"; multer runs inside the controller so it can
+// return JSON errors — same pattern as POST /upload)
+router.patch("/me/avatar", agentController.updateAvatar);
+
+// DELETE /api/v1/agents/me/avatar — remove own profile picture
+router.delete("/me/avatar", agentController.removeAvatar);
+
 // GET /api/v1/agents
 router.get("/", restrictTo("owner", "admin"), agentController.listAgents);
 

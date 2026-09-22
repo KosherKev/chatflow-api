@@ -34,6 +34,13 @@ const agentSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // Cloudinary public_id for `avatar`, so replacing/removing it can clean up
+    // the old asset. Internal bookkeeping only — never returned by default.
+    avatarPublicId: {
+      type: String,
+      default: null,
+      select: false,
+    },
     isOnline: {
       type: Boolean,
       default: false,

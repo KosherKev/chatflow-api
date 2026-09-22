@@ -48,6 +48,16 @@ const tenantSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    avatar: {
+      type: String,
+      default: null,
+    },
+    // Cloudinary public_id for `avatar`. Internal bookkeeping only.
+    avatarPublicId: {
+      type: String,
+      default: null,
+      select: false,
+    },
     // Incremented on logout or password change to invalidate refresh tokens
     tokenVersion: {
       type: Number,
