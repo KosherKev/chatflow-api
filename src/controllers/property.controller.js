@@ -44,6 +44,15 @@ const listProperties = async (req, res) => {
           timezone: p.settings.operatingHours.timezone,
           schedule: p.settings.operatingHours.schedule,
         } : null,
+        // Unlike autoResponse/operatingHours above, always included (not
+        // pruned to null when off): the app's toggle and fallback-message
+        // editor both need the current value even while disabled.
+        aiAutoReply: {
+          enabled: p.settings?.aiAutoReply?.enabled ?? false,
+          fallbackMessage:
+            p.settings?.aiAutoReply?.fallbackMessage ??
+            "Thanks for your message! A team member will get back to you as soon as they're online.",
+        },
       },
     }));
     return success(res, { properties: pruned, count: pruned.length });

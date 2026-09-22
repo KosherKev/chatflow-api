@@ -298,3 +298,22 @@ test("aiAutoReply setting: Free can't enable (403 with reason) but can disable; 
   assert.equal((await put(pro, { enabled: false })).status, 200);
   assert.equal((await put(pro, { enabled: true })).status, 403);
 });
+
+test("GET /properties (the list the app's property screens read from) includes aiAutoReply", async () => {
+  // Regression: the list endpoint prunes settings to an explicit allowlist —
+  // aiAutoReply was left off it, so the mobile app's toggle always read
+  // enabled:false from the list even after a successful PUT set it true.
+  const t = await setup();
+  const put = await request(app)
+    .put(`/api/v1/properties/${t.property._id}`)
+    .set(auth(t))
+    .send({ settings: { aiAutoReply: { enabled: true, fallbackMessage: "We will reply soon." } } });
+  assert.equal(put.status, 200);
+
+  const list = await request(app).get("/api/v1/properties").set(auth(t));
+  assert.equal(list.status, 200);
+  const p = list.body.data.properties.find((x) => x._id === t.property._id);
+  assert.ok(p, "property missing from the list");
+  assert.equal(p.settings.aiAutoReply.enabled, true);
+  assert.equal(p.settings.aiAutoReply.fallbackMessage, "We will reply soon.");
+});
