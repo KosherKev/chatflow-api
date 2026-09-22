@@ -25,7 +25,17 @@ const listConversations = async (req, res) => {
 
     const query = { tenantId };
 
-    if (status) query.status = status;
+    // `status` also accepts a comma-separated list (e.g. "pending,open") so
+    // the client's merged "Inbox" view (everything not yet closed) is one
+    // query instead of two, with skip/limit applied correctly server-side.
+    if (status) {
+      const statuses = String(status)
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => ["pending", "open", "closed"].includes(s));
+      if (statuses.length === 1) query.status = statuses[0];
+      else if (statuses.length > 1) query.status = { $in: statuses };
+    }
     if (propertyId) query.propertyId = propertyId;
 
     if (assignedTo === "me") {
