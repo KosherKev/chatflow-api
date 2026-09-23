@@ -2246,6 +2246,28 @@ yet" instead of a raw error:
 
 ---
 
+### `POST /api/v1/internal/provision-tenant`
+Internal, server-to-server only (same `X-Internal-Secret` header as above).
+Lets Texify create a ChatFlow owner account for a user who has none, so the
+Texify portal can offer "Create ChatFlow account" in one click.
+
+**Request Body**
+```json
+{ "email": "owner@example.com", "name": "Owner Name" }
+```
+
+Creates a Tenant plus its owner Agent on the Free plan. The account has **no
+usable password** (a random one nobody sees): the owner signs in through the
+federated handoff above, and can set a real password with the normal
+forgot-password flow if they later want the mobile app. Idempotent: an email
+that already belongs to a Tenant **or an Agent** is left untouched.
+
+**Response `200`** — `{ "data": { "created": true } }` for a new account,
+`{ "data": { "created": false } }` when the email already exists.
+**Response `400`** — invalid email / missing name. **`401`** — bad secret.
+
+---
+
 ### `POST /api/v1/auth/sso-exchange`
 Public. Redeems a code minted by `/api/v1/internal/federated-token` above and
 returns the same token shape as `/api/v1/auth/login` (reuses the login

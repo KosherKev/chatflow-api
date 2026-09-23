@@ -14,4 +14,14 @@ router.post(
   internalController.issueFederatedToken
 );
 
+// POST /api/v1/internal/provision-tenant
+router.post(
+  "/provision-tenant",
+  [
+    body("email").isEmail().withMessage("Valid email is required"),
+    body("name").isString().trim().notEmpty().isLength({ max: 100 }).withMessage("name is required (max 100 characters)"),
+  ],
+  internalController.provisionTenant
+);
+
 module.exports = router;

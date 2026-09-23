@@ -1,4 +1,11 @@
+const crypto = require("crypto");
 const { unauthorized, error } = require("../utils/apiResponse");
+
+const safeEqual = (a, b) => {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+};
 
 /**
  * Verifies trusted server-to-server requests via a shared-secret header.
@@ -17,7 +24,7 @@ const internalAuth = (req, res, next) => {
     return error(res, "INTERNAL_API_SECRET not configured", 500);
   }
 
-  if (!secret || secret !== process.env.INTERNAL_API_SECRET) {
+  if (!secret || !safeEqual(secret, process.env.INTERNAL_API_SECRET)) {
     return unauthorized(res, "Unauthorized internal request");
   }
 
