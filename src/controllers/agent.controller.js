@@ -13,6 +13,7 @@ const {
 const emailService = require("../services/email.service");
 const cloudinaryService = require("../services/cloudinary.service");
 const notificationBadge = require("../services/notificationBadge.service");
+const texifySync = require("../services/texifySync.service");
 const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
 // helper — resolve tenantId from req (owner tenant or agent)
@@ -98,6 +99,7 @@ const inviteAgent = async (req, res) => {
     // Resolve tenant name for the email
     const tenant = await Tenant.findById(tenantId).select("name");
     emailService.sendAgentInvite(email, name, tenant?.name || "Your Team", inviteToken);
+    texifySync.pushAgentRoster(tenantId).catch(() => {});
 
     // NOTE: inviteToken is intentionally NOT included in the response body —
     // it is delivered exclusively via the invite email (see
@@ -155,6 +157,7 @@ const acceptInvite = async (req, res) => {
     agent.inviteToken = null;
     agent.inviteExpires = null;
     await agent.save();
+    texifySync.pushAgentRoster(agent.tenantId).catch(() => {});
 
     return success(res, { agent: agent.toSafeObject() }, "Account activated successfully. You can now log in.");
   } catch (err) {
@@ -198,6 +201,7 @@ const updateAgent = async (req, res) => {
     if (role && role !== "owner") agent.role = role;
 
     await agent.save();
+    if (role) texifySync.pushAgentRoster(tenantId).catch(() => {});
     return success(res, { agent: agent.toSafeObject() }, "Agent updated successfully");
   } catch (err) {
     console.error("updateAgent error:", err);
@@ -257,6 +261,7 @@ const removeAgent = async (req, res) => {
     }
 
     await Agent.findByIdAndDelete(agentId);
+    texifySync.pushAgentRoster(tenantId).catch(() => {});
     return success(res, {}, "Agent removed successfully");
   } catch (err) {
     console.error("removeAgent error:", err);

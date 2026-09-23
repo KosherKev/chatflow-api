@@ -2262,9 +2262,56 @@ federated handoff above, and can set a real password with the normal
 forgot-password flow if they later want the mobile app. Idempotent: an email
 that already belongs to a Tenant **or an Agent** is left untouched.
 
+An optional `password` (8-72 chars) sets the account's REAL password — this is the plaintext the
+user just typed into Texify, forwarded once over this authenticated channel and never stored by
+Texify itself; the owner can then log into ChatFlow's own site/app with it immediately. Omit it and
+a random, unusable password is set instead (the original behavior — sign-in only via the federated
+handoff above).
+
 **Response `200`** — `{ "data": { "created": true } }` for a new account,
 `{ "data": { "created": false } }` when the email already exists.
-**Response `400`** — invalid email / missing name. **`401`** — bad secret.
+**Response `400`** — invalid email / missing name / password too short. **`401`** — bad secret.
+
+---
+
+### `POST /api/v1/internal/verify-credentials`
+Internal, server-to-server only (same `X-Internal-Secret` header), and additionally rate-limited
+like `/auth/login` — a shared-secret leak must not turn this into an unthrottled password-guessing
+oracle. Checks an email/password the same way `/auth/login` does (tenant first, then agent) and
+reports only whether it matched. Used by Texify's "sign in with ChatFlow" flow: Texify never stores
+this password, only forwards it here once per attempt.
+
+**Request Body**
+```json
+{ "email": "owner@example.com", "password": "..." }
+```
+
+**Response `200`** — `{ "data": { "valid": true, "role": "owner"|"admin"|"agent", "name": "...", "ownerEmail": "..." } }`.
+`ownerEmail` is always the ChatFlow TENANT's email, even when `email` was an agent's — this is the
+key Texify uses to find-or-create the mirrored Organization. **Response `401`** — identical generic
+message (`"Invalid ChatFlow email or password"`) whether the email doesn't exist, the password is
+wrong, or the account/agent is inactive/pending — never reveals which.
+
+---
+
+### `POST /api/v1/internal/agents-for-tenant`
+Internal, server-to-server only. Given a tenant OWNER's email (not an agent's — returns `404` for
+one), returns the tenant's name plus its full agent roster (owner included), for Texify to mirror
+into its own Organization/User model.
+
+**Request Body:** `{ "email": "owner@example.com" }`
+**Response `200`:** `{ "data": { "tenant": {"name","email"}, "agents": [{"name","email","role","status"}] } }`
+
+---
+
+### `POST /api/v1/internal/texify-link-established`
+Internal, server-to-server only. Texify calls this once it has created/confirmed a federated link
+for a ChatFlow identity (owner or agent email) — resolves to the owning tenant either way and sets
+`Tenant.texifyLinked = true`. This flag is the only thing that gates whether a later agent
+invite/role-change/remove pushes a roster update to Texify (`POST /internal/chatflow/sync-org` on
+Texify's side — see `texifySync.service.js`). Idempotent, always `200`.
+
+**Request Body:** `{ "email": "owner-or-agent@example.com" }`
 
 ---
 
