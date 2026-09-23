@@ -6,6 +6,7 @@ const {
   generateRefreshToken,
   verifyRefreshToken,
   generateOnetimeToken,
+  verifyOnetimeToken,
 } = require("../utils/jwt");
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
@@ -222,7 +223,7 @@ const forgotPassword = async (req, res) => {
       return success(res, {}, "If an account with that email exists, a reset link has been sent");
     }
 
-    const resetToken = generateOnetimeToken({ id: user._id, type: userType }, "1h");
+    const resetToken = generateOnetimeToken({ id: user._id, type: userType }, "password_reset", "1h");
     const resetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
     if (userType === "tenant") {
@@ -261,9 +262,15 @@ const resetPassword = async (req, res) => {
 
     const { token, password } = req.body;
 
+    // Reset tokens are signed with the access secret (generateOnetimeToken). This
+    // used to try the refresh secret first, which THROWS on a mismatch, so every
+    // reset failed whenever the two secrets differed. The stored-token match
+    // below is still what makes a token single-use.
     let decoded;
     try {
-      decoded = verifyRefreshToken(token) || require("../utils/jwt").verifyAccessToken(token);
+      decoded = verifyOnetimeToken(token, "password_reset", {
+        legacy: (d) => d.type === "tenant" || d.type === "agent", // issued before `purpose` (≤1h old)
+      });
     } catch {
       return badRequest(res, "Reset token is invalid or has expired");
     }

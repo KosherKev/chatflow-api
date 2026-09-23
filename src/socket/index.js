@@ -51,6 +51,8 @@ const initSocket = (httpServer) => {
       if (!token) return next(new Error("Authentication token required"));
 
       const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+      // One-time tokens (reset/invite) share the access secret — never a session.
+      if (decoded.purpose !== undefined) return next(new Error("Invalid token"));
 
       if (decoded.type === "visitor") {
         // The property's domain restriction (Pro) applies to the socket exactly as it

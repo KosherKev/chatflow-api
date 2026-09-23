@@ -17,6 +17,8 @@ const protect = async (req, res, next) => {
 
     const token = authHeader.split(" ")[1];
     const decoded = verifyAccessToken(token);
+    // One-time tokens (reset/invite) share the access secret — never a session.
+    if (decoded.purpose !== undefined) return unauthorized(res, "Invalid token type");
 
     // decoded.type tells us if this is a tenant or agent token
     if (decoded.type === "tenant") {

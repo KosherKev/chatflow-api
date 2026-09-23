@@ -1,7 +1,7 @@
 const { validationResult } = require("express-validator");
 const Agent = require("../models/Agent");
 const Tenant = require("../models/Tenant");
-const { generateOnetimeToken, verifyAccessToken } = require("../utils/jwt");
+const { generateOnetimeToken, verifyOnetimeToken } = require("../utils/jwt");
 const {
   success,
   created,
@@ -80,6 +80,7 @@ const inviteAgent = async (req, res) => {
     // Generate invite token (24h expiry)
     const inviteToken = generateOnetimeToken(
       { tenantId, email, type: "agent_invite" },
+      "agent_invite",
       "24h"
     );
     const inviteExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -131,7 +132,9 @@ const acceptInvite = async (req, res) => {
     // Verify the token
     let decoded;
     try {
-      decoded = verifyAccessToken(token);
+      decoded = verifyOnetimeToken(token, "agent_invite", {
+        legacy: (d) => d.type === "agent_invite", // issued before `purpose` (≤24h old)
+      });
     } catch {
       return badRequest(res, "Invite link is invalid or has expired");
     }

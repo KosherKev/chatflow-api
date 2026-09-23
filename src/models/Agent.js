@@ -66,6 +66,19 @@ const agentSchema = new mongoose.Schema(
       default: null,
       select: false,
     },
+    // For password reset flow (same as Tenant). These were missing, so Mongoose's
+    // strict mode silently dropped forgot-password's write and agents could never
+    // reset their password.
+    passwordResetToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    passwordResetExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
     // Properties this agent may be ASSIGNED conversations for (audit F-22,
     // Pro plan). Empty = all properties. They can still view every property's
     // conversations; see services/agentScope.service.js.
@@ -116,6 +129,8 @@ agentSchema.methods.toSafeObject = function () {
   delete obj.tokenVersion;
   delete obj.inviteToken;
   delete obj.inviteExpires;
+  delete obj.passwordResetToken;
+  delete obj.passwordResetExpires;
   delete obj.fcmTokens; // never expose device tokens to clients
   return obj;
 };

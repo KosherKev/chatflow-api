@@ -34,10 +34,24 @@ const verifyRefreshToken = (token) => {
 
 /**
  * Generate a short-lived one-time token (for invites, password resets)
- * Default: 1 hour
+ * Default: 1 hour. Signed with the ACCESS secret, so it carries a `purpose`
+ * claim that protect() refuses and verifyOnetimeToken() requires — a one-time
+ * token must never double as a session.
  */
-const generateOnetimeToken = (payload, expiresIn = "1h") => {
-  return jwt.sign(payload, process.env.JWT_ACCESS_SECRET, { expiresIn });
+const generateOnetimeToken = (payload, purpose, expiresIn = "1h") => {
+  if (!purpose) throw new Error("one-time tokens need a purpose");
+  return jwt.sign({ ...payload, purpose }, process.env.JWT_ACCESS_SECRET, { expiresIn });
+};
+
+/**
+ * Verify a one-time token for one specific purpose. Throws like jwt.verify on a
+ * bad/expired token, and on a token minted for a different purpose. Tokens issued
+ * before `purpose` existed are accepted only if `legacy(decoded)` says so.
+ */
+const verifyOnetimeToken = (token, purpose, { legacy = () => false } = {}) => {
+  const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+  if (decoded.purpose === purpose || (decoded.purpose === undefined && legacy(decoded))) return decoded;
+  throw new jwt.JsonWebTokenError("token purpose mismatch");
 };
 
 module.exports = {
@@ -46,4 +60,5 @@ module.exports = {
   verifyAccessToken,
   verifyRefreshToken,
   generateOnetimeToken,
+  verifyOnetimeToken,
 };

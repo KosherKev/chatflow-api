@@ -43,6 +43,9 @@ process.env.PROPERTY_MSG_BURST = "8";
 process.env.PROPERTY_MSG_PER_MIN = "1";
 process.env.SOCKET_EVENT_BURST = "10";
 process.env.SOCKET_EVENT_PER_SEC = "1";
+// Pin the agent-notification cooldown: dotenv doesn't override vars that are already set,
+// so without this a developer .env with NOTIFY_COOLDOWN_MS=0 silently disables the guard under test.
+process.env.NOTIFY_COOLDOWN_MS = String(5 * 60 * 1000);
 
 const { io: Client } = require("socket.io-client");
 let mongod, app, request, mongoose;

@@ -197,7 +197,7 @@ test("agent invite/role-change/remove push a roster update to Texify once linked
     // Texify until some unrelated invite/role-change/remove happens, since
     // the roster push filters out non-"active" agents.
     const { generateOnetimeToken } = require("../src/utils/jwt");
-    const inviteToken = generateOnetimeToken({ tenantId: owner._id.toString(), email: "kofi-sync@x.test", type: "agent_invite" }, "24h");
+    const inviteToken = generateOnetimeToken({ tenantId: owner._id.toString(), email: "kofi-sync@x.test", type: "agent_invite" }, "agent_invite", "24h");
     await request(app).post("/api/v1/agents/accept-invite").send({ token: inviteToken, password: "kofi-password-1" });
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(received.length, 3);
