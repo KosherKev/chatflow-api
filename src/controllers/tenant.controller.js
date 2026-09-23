@@ -1,5 +1,6 @@
 const { validationResult } = require("express-validator");
 const Tenant = require("../models/Tenant");
+const inlet = require("../services/inlet.service");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 
 // ─── Get Own Tenant Profile ───────────────────────────────────────────────────
@@ -71,6 +72,10 @@ const deleteAccount = async (req, res) => {
 
     // Soft delete — deactivate rather than hard delete to preserve conversation history
     await Tenant.findByIdAndUpdate(req.tenant._id, { isActive: false });
+    inlet.audit({
+      type: "admin_action", actorLabel: inlet.actorFromRequest(req), action: "tenant.account_deactivated",
+      targetType: "tenant", targetId: req.tenant._id, before: { isActive: true }, after: { isActive: false },
+    });
 
     return success(res, {}, "Account deactivated successfully");
   } catch (err) {

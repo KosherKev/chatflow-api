@@ -14,6 +14,7 @@ const emailService = require("../services/email.service");
 const cloudinaryService = require("../services/cloudinary.service");
 const notificationBadge = require("../services/notificationBadge.service");
 const texifySync = require("../services/texifySync.service");
+const inlet = require("../services/inlet.service");
 const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
 // helper — resolve tenantId from req (owner tenant or agent)
@@ -197,11 +198,18 @@ const updateAgent = async (req, res) => {
       return forbidden(res, "You can only update your own profile");
     }
 
+    const previousRole = agent.role;
     if (name) agent.name = name;
     if (role && role !== "owner") agent.role = role;
 
     await agent.save();
     if (role) texifySync.pushAgentRoster(tenantId).catch(() => {});
+    if (agent.role !== previousRole) {
+      inlet.audit({
+        type: "permission_change", actorLabel: inlet.actorFromRequest(req), action: "agent.role_changed",
+        targetType: "agent", targetId: agent._id, before: { role: previousRole, email: agent.email }, after: { role: agent.role, tenantId: String(tenantId) },
+      });
+    }
     return success(res, { agent: agent.toSafeObject() }, "Agent updated successfully");
   } catch (err) {
     console.error("updateAgent error:", err);
@@ -262,6 +270,10 @@ const removeAgent = async (req, res) => {
 
     await Agent.findByIdAndDelete(agentId);
     texifySync.pushAgentRoster(tenantId).catch(() => {});
+    inlet.audit({
+      type: "permission_change", actorLabel: inlet.actorFromRequest(req), action: "agent.removed",
+      targetType: "agent", targetId: agent._id, before: { role: agent.role, email: agent.email, tenantId: String(tenantId) },
+    });
     return success(res, {}, "Agent removed successfully");
   } catch (err) {
     console.error("removeAgent error:", err);

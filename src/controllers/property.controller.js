@@ -2,6 +2,7 @@ const { validationResult } = require("express-validator");
 const Property = require("../models/Property");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { getEffectivePlanForRequest } = require("../services/entitlement.service");
+const inlet = require("../services/inlet.service");
 
 // helper — resolve tenantId from either tenant or agent on req
 const resolveTenantId = (req) => (req.tenant?._id || req.agent?.tenantId).toString();
@@ -201,6 +202,11 @@ const deleteProperty = async (req, res) => {
 
     property.isActive = false;
     await property.save();
+    inlet.audit({
+      type: "admin_action", actorLabel: inlet.actorFromRequest(req), action: "property.deleted",
+      targetType: "property", targetId: property._id,
+      before: { name: property.name, isActive: true, tenantId: String(tenantId) }, after: { isActive: false },
+    });
 
     return success(res, {}, "Property deleted successfully");
   } catch (err) {

@@ -131,6 +131,10 @@ app.use((err, req, res, next) => {
   });
 });
 
+// ─── inlet feature flags (no-op unless INLET_SECRET_KEY/INLET_PRODUCT_ID set) ─
+// Not awaited: until the first fetch lands, flags answer with their fallbacks.
+require("./src/services/inlet.service").startFlags();
+
 // ─── Init Socket.IO ───────────────────────────────────────────────────────────
 const io = initSocket(httpServer);
 

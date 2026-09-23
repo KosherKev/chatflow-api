@@ -17,6 +17,7 @@ const { getConduit, isConduitApiError } = require("./conduit.service");
 const entitlement = require("./entitlement.service");
 const aiCredits = require("./aiCredits.service");
 const { lowThreshold } = require("./aiCreditNotices.service");
+const inlet = require("./inlet.service");
 
 const INFLIGHT_MS = 10 * 60 * 1000;   // a payment younger than this blocks a second checkout
 const CLAIM_STALE_MS = 2 * 60 * 1000; // an apply claim older than this may be retaken
@@ -339,6 +340,16 @@ const handleOutcome = async (payment, { status, amount, currency }) => {
         await payment.save();
       }
       console.error(`billing: amount/currency mismatch on payment ${payment._id}`);
+      // Money was taken but nothing was granted — someone has to look. Fire-and-forget;
+      // the per-payment dedupeKey collapses repeat webhooks/polls into one alert.
+      inlet.alert({
+        type: "custom_alert", severity: "critical", dedupeKey: `chatflow-payment-mismatch-${payment._id}`,
+        payload: {
+          title: "Payment needs review: Conduit amount/currency mismatch",
+          detail: `Conduit reported ${amount} ${currency}; expected ${payment.amountPesewas / 100} ${payment.currency}. Nothing was granted.`,
+          paymentId: String(payment._id), tenantId: String(payment.tenantId), conduitRef: payment.conduitRef || null,
+        },
+      });
       return { applied: false, mismatch: true, payment };
     }
     return applyPayment(payment._id);

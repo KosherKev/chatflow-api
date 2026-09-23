@@ -18,6 +18,12 @@ const creditNotices = require("./aiCreditNotices.service");
 const aiReplyService = require("./aiReplyService");
 const { retrieve } = require("./knowledge/retrieve");
 const { tokenize } = require("./knowledge/tokenize");
+const inlet = require("./inlet.service");
+
+// inlet flag that can switch AI replies off without a redeploy. Fails open: a missing
+// flag, an unconfigured inlet or an inlet outage leave AI on. AI_REPLY_ENABLED=false
+// still overrides everything.
+const AI_FLAG = "ai-auto-reply";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 const cfg = () => ({
@@ -63,6 +69,7 @@ const maybeReply = async ({ io, property, conversationId, content }) => {
   try {
     // ── free gates ──────────────────────────────────────────────────────────
     if (!c.enabled || !aiReplyService.isConfigured()) return { handled: false, reason: "disabled" };
+    if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
     // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
     const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply isActive");
     if (!fresh?.isActive || !fresh.settings?.aiAutoReply?.enabled) return { handled: false, reason: "property_off" };

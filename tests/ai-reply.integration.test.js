@@ -183,6 +183,33 @@ test("gate: global kill switch and an unconfigured provider", async () => {
   await assertSilent(w, "disabled");
 });
 
+test("gate: the inlet `ai-auto-reply` kill switch stops replies without a redeploy", async () => {
+  const { createFakeInlet } = require("./helpers/fakeInlet");
+  const inlet = require("../src/services/inlet.service");
+  const fakeInlet = createFakeInlet({ apiKey: "sk_live_test_ai_flag" });
+  process.env.INLET_API_URL = await fakeInlet.listen();
+  process.env.INLET_SECRET_KEY = "sk_live_test_ai_flag";
+  process.env.INLET_PRODUCT_ID = "prd_ai_flag";
+  try {
+    fakeInlet.setFlags([{ key: "ai-auto-reply", enabled: true, rolloutPercent: 100, rules: [], killSwitch: true }]);
+    assert.equal(await inlet.startFlags(), true);
+    const w = await world();
+    await assertSilent(w, "disabled");
+
+    fakeInlet.setFlags([]); // flag deleted in the dashboard → fails open, AI answers again
+    inlet.stopFlags();
+    assert.equal(await inlet.startFlags(), true);
+    const { r } = await ask(w, "Do you ship to Accra and is delivery free?");
+    assert.deepEqual(r, { handled: true, kind: "answer" });
+  } finally {
+    inlet.stopFlags();
+    delete process.env.INLET_API_URL;
+    delete process.env.INLET_SECRET_KEY;
+    delete process.env.INLET_PRODUCT_ID;
+    await fakeInlet.close();
+  }
+});
+
 test("gate: property switch off; Free plan; Pro lapsed past grace; closed conversation", async () => {
   await assertSilent(await world({ enabled: false }), "property_off");
   await assertSilent(await world({ pro: false }), "not_pro");
