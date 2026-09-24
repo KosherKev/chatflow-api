@@ -19,6 +19,23 @@ const aiCredits = require("./aiCredits.service");
 const { lowThreshold } = require("./aiCreditNotices.service");
 const inlet = require("./inlet.service");
 
+// @bevingh/money is ESM-only (like conduit-client), so it's loaded with import().
+// Used only at the Conduit boundary: Payment stores integer pesewas, Conduit's
+// product API speaks GHS major units.
+const loadMoney = () => import("@bevingh/money");
+
+/** Conduit's reported amount → integer pesewas, or null if it isn't a finite number
+ *  (null never equals a stored amount, so garbage lands in needs_review, not applied). */
+const reportedPesewas = async (amount) => {
+  const { ghsToPesewas } = await loadMoney();
+  if (amount === null || amount === undefined || amount === "") return null;
+  try {
+    return ghsToPesewas(Number(amount)); // Number(), not parseFloat: "3abc" must not read as 3
+  } catch {
+    return null;
+  }
+};
+
 const INFLIGHT_MS = 10 * 60 * 1000;   // a payment younger than this blocks a second checkout
 const CLAIM_STALE_MS = 2 * 60 * 1000; // an apply claim older than this may be retaken
 const PENDING = ["initiated", "otp_required", "processing"];
@@ -165,7 +182,9 @@ const createCheckout = async ({ tenantId, agentId = null, kind = "pro_term", ter
   }
 
   const { client } = await getConduit();
-  const amount = payment.amountPesewas / 100; // Conduit takes major units
+  const { assertPesewas, pesewasToGhs } = await loadMoney();
+  // Conduit takes major units. The frozen amount must still be whole, positive pesewas.
+  const amount = Number(pesewasToGhs(assertPesewas(payment.amountPesewas, { allowZero: false })));
   // Describe from the frozen row, not the request, so a replay matches the original charge.
   const metadata = {
     paymentId: String(payment._id), tenantId: String(tenantId), kind: payment.kind,
@@ -332,11 +351,13 @@ const applyPayment = async (paymentId) => {
 /** Shared by the webhook and the manual refresh. */
 const handleOutcome = async (payment, { status, amount, currency }) => {
   if (status === "completed") {
-    const amountMatches = Math.round(Number(amount) * 100) === payment.amountPesewas;
+    const amountMatches = (await reportedPesewas(amount)) === payment.amountPesewas;
     if (!amountMatches || currency !== payment.currency) {
+      const { pesewasToGhs } = await loadMoney();
+      const expected = `${pesewasToGhs(payment.amountPesewas)} ${payment.currency}`;
       if (payment.status !== "completed") {
         payment.status = "needs_review";
-        payment.note = `Conduit reported ${amount} ${currency}; expected ${payment.amountPesewas / 100} ${payment.currency}`;
+        payment.note = `Conduit reported ${amount} ${currency}; expected ${expected}`;
         await payment.save();
       }
       console.error(`billing: amount/currency mismatch on payment ${payment._id}`);
@@ -346,7 +367,7 @@ const handleOutcome = async (payment, { status, amount, currency }) => {
         type: "custom_alert", severity: "critical", dedupeKey: `chatflow-payment-mismatch-${payment._id}`,
         payload: {
           title: "Payment needs review: Conduit amount/currency mismatch",
-          detail: `Conduit reported ${amount} ${currency}; expected ${payment.amountPesewas / 100} ${payment.currency}. Nothing was granted.`,
+          detail: `Conduit reported ${amount} ${currency}; expected ${expected}. Nothing was granted.`,
           paymentId: String(payment._id), tenantId: String(payment.tenantId), conduitRef: payment.conduitRef || null,
         },
       });

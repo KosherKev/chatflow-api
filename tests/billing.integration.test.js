@@ -388,6 +388,42 @@ test("amount or currency mismatch is NOT applied — flagged needs_review", asyn
   assert.equal((await tenantDoc(t2.tenantId)).plan, "free");
 });
 
+test("@bevingh/money boundary: a numeric-string amount still matches; missing or junk amounts park in needs_review without throwing", async () => {
+  const billing = require("../src/services/billing.service");
+
+  const t = await newTenant();
+  const { payment } = await startPaid(t);
+  const r = await billing.handleOutcome(await paymentDoc(payment._id), { status: "completed", amount: "10.00", currency: "GHS" });
+  assert.equal(r.applied, true, "\"10.00\" is GHS 10.00 = 1000 pesewas");
+
+  for (const amount of [undefined, null, "", "10abc", "NaN", {}]) {
+    const tn = await newTenant();
+    const s = await startPaid(tn);
+    const out = await billing.handleOutcome(await paymentDoc(s.payment._id), { status: "completed", amount, currency: "GHS" });
+    assert.equal(out.mismatch, true, `amount ${JSON.stringify(amount)} must not match`);
+    const doc = await paymentDoc(s.payment._id);
+    assert.equal(doc.status, "needs_review");
+    assert.match(doc.note, /expected 10\.00 GHS/, "expected amount shown as a 2-dp GHS string");
+    assert.equal((await tenantDoc(tn.tenantId)).plan, "free");
+  }
+});
+
+test("@bevingh/money boundary: a corrupted (non-integer) stored amount is refused before Conduit is called", async () => {
+  const t = await newTenant();
+  const Payment = require("../src/models/Payment");
+  const idem = key();
+  // Seed a pending row with a fractional amount straight into the collection (the schema would refuse it).
+  const seeded = await Payment.collection.insertOne({
+    tenantId: new mongoose.Types.ObjectId(t.tenantId), kind: "pro_term", term: "1m", amountPesewas: 999.5, currency: "GHS",
+    method: "momo", status: "initiated", idempotencyKey: idem, conduitRef: null, createdAt: new Date(), updatedAt: new Date(),
+  });
+  const before = fake.requests.length;
+  const res = await checkout(t, {}, idem);
+  assert.ok(res.status >= 400, `expected a refusal, got ${res.status}`);
+  assert.equal(fake.requests.length, before, "no charge was sent to Conduit");
+  await Payment.deleteOne({ _id: seeded.insertedId });
+});
+
 test("payment.failed marks it failed; a late 'failed' can't undo a completed payment", async () => {
   const t = await newTenant();
   const { payment, ref } = await startPaid(t);
