@@ -50,6 +50,9 @@ app.post(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
+// Central request logs (@bevingh/telemetry → central-logging-service). No-op unless
+// TELEMETRY_COLLECTOR_URL + TELEMETRY_API_KEY are set; credentials redacted, no bodies.
+app.use(require("./src/services/telemetry.service").requestLogger());
 
 // ─── Static Files (Widget Snippet) ───────────────────────────────────────────
 // No-cache headers so widget updates are picked up immediately by browsers/CDNs
