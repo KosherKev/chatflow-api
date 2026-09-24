@@ -5,9 +5,9 @@
  *
  * Optional: with TELEMETRY_COLLECTOR_URL or TELEMETRY_API_KEY unset (or
  * ENABLE_TELEMETRY=false) the middleware just calls next(). Never throws into a
- * request. Requires @bevingh/telemetry ≥ 0.2.1: the log middleware redacts
- * credential headers/keys/URL params and ships no bodies by default (0.2.0
- * shipped them raw).
+ * request. Requires @bevingh/telemetry ≥ 0.2.2: since 0.2.1 the log middleware
+ * redacts credential headers/keys/URL params and ships no bodies by default
+ * (0.2.0 shipped them raw); 0.2.2 logs the full request path.
  *
  *   TELEMETRY_COLLECTOR_URL   central-logging-service origin
  *   TELEMETRY_API_KEY         per-app key with the logs:write scope

@@ -91,8 +91,8 @@ const shipped = async () => {
   await (await telemetry.load()).client.flush();
   return batches.flatMap((b) => b.body.logs || []);
 };
-// Match on metadata.url (from originalUrl): @bevingh/telemetry < 0.2.2 logs `path`
-// relative to the mounted Router ("/login"), 0.2.2+ logs the full path.
+// Match on metadata.url (from originalUrl), independent of `path` — which is
+// asserted separately (Router-relative before telemetry 0.2.2).
 const entryFor = (logs, p) => logs.filter((l) => String(l.metadata?.url || "").split("?")[0] === p).at(-1);
 
 test("login: logged with status/method, but no password, no issued tokens, no bodies", async () => {
@@ -111,6 +111,7 @@ test("login: logged with status/method, but no password, no issued tokens, no bo
   assert.equal(l.method, "POST");
   assert.equal(l.statusCode, 200);
   assert.equal(l.service, "chatflow");
+  assert.equal(l.path, "/api/v1/auth/login", "full path, not the Router-relative one (telemetry ≥ 0.2.2)");
   assert.equal(l.request.body, undefined, "no request body");
   assert.equal(l.response, undefined, "no response body");
   const t = entryFor(logs, "/api/v1/tenant");
