@@ -276,3 +276,52 @@ test("F-01: an agent with the conversation open receives message:new exactly onc
   );
   assert.equal(received[0].message.content, "hello from visitor");
 });
+
+// ─── agent:close — conditional transition (@bevingh/fulfillment) ────────────
+
+test("agent:close closes an open conversation once; re-closing is a no-op (closedAt kept, no re-broadcast); another tenant can't close it", async () => {
+  const { tenantToken, tenantId, propertyId, visitorIdStr } = await setupTenantPropertyVisitor();
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const visitor = await Visitor.findOne({ visitorId: visitorIdStr });
+  const convo = await Conversation.create({ visitorId: visitor._id, propertyId, tenantId, status: "open", subject: "close test" });
+  const conversationId = String(convo._id);
+
+  const connectAgent = (token) => new Promise((resolve, reject) => {
+    const s = Client(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+    s.on("connect", () => resolve(s));
+    s.on("connect_error", reject);
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // A different tenant tries first: nothing changes.
+  const other = await setupTenantPropertyVisitor();
+  const intruder = await connectAgent(other.tenantToken);
+  intruder.emit("agent:close", { conversationId });
+  await sleep(300);
+  assert.equal((await Conversation.findById(conversationId)).status, "open", "another tenant can't close it");
+  intruder.close();
+
+  const agent = await connectAgent(tenantToken);
+  const updates = [];
+  agent.on("conversation:updated", (e) => { if (e.conversationId === conversationId) updates.push(e); });
+  agent.emit("agent:join"); // what the app does on load: joins the tenant room
+  await sleep(200);
+
+  agent.emit("agent:close", { conversationId });
+  await sleep(300);
+  const closed = await Conversation.findById(conversationId);
+  assert.equal(closed.status, "closed");
+  assert.ok(closed.closedAt, "closedAt set");
+  assert.equal(updates.length, 1, "one conversation:updated broadcast");
+
+  await sleep(20);
+  agent.emit("agent:close", { conversationId });
+  agent.emit("agent:close", { conversationId });
+  await sleep(300);
+  const after = await Conversation.findById(conversationId);
+  assert.equal(after.closedAt.getTime(), closed.closedAt.getTime(), "re-close must not overwrite closedAt");
+  assert.equal(updates.length, 1, "re-close must not re-broadcast");
+  agent.close();
+  await sleep(200); // let the server's disconnect handler finish before Mongo is torn down
+});

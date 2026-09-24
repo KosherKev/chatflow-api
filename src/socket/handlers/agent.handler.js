@@ -8,6 +8,9 @@ const fcmService = require("../../services/fcm.service");
 const notificationBadge = require("../../services/notificationBadge.service");
 const { checkAgentAssignable } = require("../../services/agentScope.service");
 
+// @bevingh/fulfillment is ESM-only, so it's loaded with import() (cached after the first call).
+const loadFulfillment = () => import("@bevingh/fulfillment");
+
 /**
  * Handles all socket events from the dashboard / mobile app (agent side).
  *
@@ -317,14 +320,26 @@ const agentHandler = (io, socket) => {
 
   // ── agent:close ──────────────────────────────────────────────────────────────
   // Payload: { conversationId }
-  socket.on("agent:close", async ({ conversationId }) => {
+  socket.on("agent:close", async ({ conversationId } = {}) => {
     try {
-      const convo = await Conversation.findOneAndUpdate(
-        { _id: conversationId, tenantId: socket.tenantId },
-        { status: "closed", closedAt: new Date() },
-        { new: true }
+      // Conditional transition: only a pending/open conversation can be closed. This
+      // used to write status unconditionally, so re-closing a closed conversation
+      // overwrote closedAt and re-broadcast conversation:closed (the REST and
+      // visitor:close paths already guarded this).
+      const { attemptTransition } = await loadFulfillment();
+      let convo = null;
+      const result = await attemptTransition(
+        { entityId: String(conversationId), fromStatuses: ["pending", "open"], toStatus: "closed" },
+        async ({ entityId, fromStatuses, toStatus }) => {
+          convo = await Conversation.findOneAndUpdate(
+            { _id: entityId, tenantId: socket.tenantId, status: { $in: fromStatuses } },
+            { status: toStatus, closedAt: new Date() },
+            { new: true }
+          );
+          return { matchedCount: convo ? 1 : 0 };
+        }
       );
-      if (!convo) return;
+      if (result.outcome !== "transitioned") return; // already closed, not this tenant's, or unknown
 
       io.to(conversationRoom(conversationId)).emit("conversation:closed", {
         conversationId,
