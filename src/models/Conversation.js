@@ -45,6 +45,8 @@ const conversationSchema = new mongoose.Schema(
     lastAgentNotifiedAt: { type: Date, default: null },
     // Short-lived lock so only one AI reply runs per conversation at a time.
     aiLockUntil: { type: Date, default: null },
+    // Helply ticket for this conversation (optional deep link from the inbox).
+    helplyTicketId: { type: String, default: null },
   },
   {
     timestamps: true,

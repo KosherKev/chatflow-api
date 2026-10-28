@@ -1815,8 +1815,14 @@
         // Persist identity
         lsSet(LS_VISITOR_ID,    d.visitor.visitorId);
         lsSet(LS_VISITOR_TOKEN, d.visitorToken);
+        if (state.visitorId !== d.visitor.visitorId) identity.sent = null; // a new visitor needs the token again
         state.visitorId    = d.visitor.visitorId;
         state.visitorToken = d.visitorToken;
+        if (typeof cfg.identityTokenProvider === "function" && identity.token === null) refreshIdentity();
+        else sendIdentity();
+        if (!identity.timer && typeof cfg.identityTokenProvider === "function") {
+          identity.timer = setInterval(refreshIdentity, 10 * 60 * 1000);
+        }
 
         // Restore conversation if one exists — always trust the server's response
         // over stale localStorage. The server returns the active pending/open
@@ -1846,6 +1852,40 @@
         callback(err);
       });
   }
+
+  // ── Verified identity (optional) ────────────────────────────────────────────
+  // The host page's own backend signs a short-lived token bound to this visitor; the widget
+  // only carries it to ChatFlow, which passes it on for verification. It is never shown or logged.
+  //   ChatFlow.identify(token)            // after login (call again before it expires; "" / null on logout)
+  //   ChatFlowConfig.identityToken        // or set before the script loads
+  //   ChatFlowConfig.identityTokenProvider = function () { return fetchTokenPromise; }  // refreshed every 10 min
+  var identity = { token: cfg.identityToken ? String(cfg.identityToken) : null, sent: null, timer: null };
+
+  function sendIdentity() {
+    if (!state.visitorToken || identity.token === null || identity.token === identity.sent) return;
+    var t = identity.token;
+    fetch(API_BASE + "/api/v1/widget/visitor/identify", {
+      method:  "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.visitorToken },
+      body:    JSON.stringify({ identityToken: t }),
+    }).then(function(r) { if (r.ok) identity.sent = t; }).catch(function() {});
+  }
+
+  function refreshIdentity() {
+    if (typeof cfg.identityTokenProvider !== "function") return;
+    try {
+      Promise.resolve(cfg.identityTokenProvider()).then(function(tok) {
+        identity.token = tok ? String(tok) : "";
+        sendIdentity();
+      }).catch(function() {});
+    } catch (e) { /* host provider failed: keep the current token */ }
+  }
+
+  window.ChatFlow = window.ChatFlow || {};
+  window.ChatFlow.identify = function(token) {
+    identity.token = token ? String(token) : "";
+    sendIdentity();
+  };
 
   // ── Bootstrap ───────────────────────────────────────────────────────────────
   function boot() {

@@ -19,6 +19,8 @@ const aiReplyService = require("./aiReplyService");
 const { retrieve } = require("./knowledge/retrieve");
 const { tokenize } = require("./knowledge/tokenize");
 const inlet = require("./inlet.service");
+const helply = require("./helply.service");
+const Visitor = require("../models/Visitor");
 
 // inlet flag that can switch AI replies off without a redeploy. Fails open: a missing
 // flag, an unconfigured inlet or an inlet outage leave AI on. AI_REPLY_ENABLED=false
@@ -61,23 +63,129 @@ const postAiMessage = async ({ io, convo, tenantId, content, kind, usage = null 
 const typing = (io, convoId, isTyping) =>
   io.to(conversationRoom(String(convoId))).emit("agent:typing", { conversationId: convoId, agentId: "ai", isTyping });
 
-const maybeReply = async ({ io, property, conversationId, content }) => {
+// ── Helply path ──────────────────────────────────────────────────────────────
+// Helply is the AI; ChatFlow keeps its gates, credits and inbox. Every visitor message is
+// relayed (even with an agent online, so Helply's transcript is complete); Helply stays silent then.
+const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
+  const tenantId = fresh.tenantId;
+  const visitor = await Visitor.findById(convo.visitorId).select("visitorId +identityToken");
+  const payload = {
+    externalConversationId: String(convo._id),
+    externalVisitorId: visitor?.visitorId || String(convo.visitorId),
+    message: String(content).slice(0, 1000),
+    agentOnline: !!online,
+    ...(visitor?.identityToken ? { identityToken: visitor.identityToken } : {}),
+  };
+
+  if (online) {
+    // Record only: no credit, no waiting.
+    helply.relayMessage(link, payload).then((r) => {
+      if (!r.ok) console.warn(`helply record failed: ${r.status || r.error}`);
+    });
+    return { handled: false, reason: "agent_online" };
+  }
+
+  const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
+  const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
+  const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
+  if (answers >= c.maxReplies) { helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {}); return { handled: false, reason: "cap" }; }
+  if (aiMsgs[0] && Date.now() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+
+  const reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
+  if (!reservation.ok) {
+    creditNotices.notify(tenantId, 0);
+    return { handled: false, reason: "no_credits" };
+  }
+  creditNotices.notify(tenantId, reservation.balance);
+  const refund = (note) => credits.refund(tenantId, reservation.reservationId, { note }).catch((e) => console.error("ai credit refund failed:", e.message));
+
+  const sendFallback = async (text) => {
+    if (hadFallback) return { handled: false, reason: "fallback_already_sent" };
+    await postAiMessage({ io, convo, tenantId, content: text || fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
+    return { handled: true, kind: "fallback" };
+  };
+
+  typing(io, convo._id, true);
+  let r;
+  try { r = await helply.relayMessage(link, payload); } finally { typing(io, convo._id, false); }
+
+  if (!r.ok) {
+    await refund(`helply error: ${r.status || r.error}`);
+    if (r.status === 401) {
+      // Wrong or rotated key: switch Helply off for this property so the built-in path / humans take over.
+      await Property.updateOne({ _id: fresh._id }, { $set: { "settings.helply.enabled": false } });
+      console.error(`helply relay key rejected for property ${fresh._id}; Helply disabled`);
+    }
+    // Never lose the visitor's message: show Helply's fallback text if reachable, else ours, and mark for a human.
+    let text = null;
+    if (r.status !== 401 && r.status !== 0) text = (await helply.getConfig(link)).data?.fallbackMessage || null;
+    await Conversation.updateOne({ _id: convo._id }, { $set: { status: "pending" } });
+    io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending" });
+    return sendFallback(text);
+  }
+
+  const d = r.data || {};
+  if (d.ticketId) await Conversation.updateOne({ _id: convo._id }, { $set: { helplyTicketId: String(d.ticketId).slice(0, 100) } });
+
+  // A human may have arrived while Helply was thinking.
+  const after = await Conversation.findById(convo._id).select("status");
+  if (after?.status === "closed" || (await agentOnline(tenantId))) {
+    await refund("agent arrived; reply discarded");
+    return { handled: false, reason: "handoff" };
+  }
+
+  const text = d.reply?.text ? String(d.reply.text).slice(0, 1000) : null;
+  if (!text) {
+    await refund(d.suppressed ? `suppressed: ${String(d.suppressed).slice(0, 40)}` : "no reply");
+    if (d.needsHuman) await routeToHuman(io, convo, tenantId);
+    return { handled: false, reason: d.suppressed || "no_reply" };
+  }
+
+  await postAiMessage({ io, convo, tenantId, content: text, kind: "answer" });
+  if (d.needsHuman) await routeToHuman(io, convo, tenantId);
+  return { handled: true, kind: "answer" };
+};
+
+const routeToHuman = async (io, convo, tenantId) => {
+  await Conversation.updateOne({ _id: convo._id, status: { $ne: "closed" } }, { $set: { status: "pending" } });
+  io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending", needsHuman: true });
+};
+
+const maybeReply = async ({ io, property, conversationId, content, agentOnline: online }) => {
   const c = cfg();
   let lockHeld = false;
   let reservation = null;
   const tenantId = property.tenantId;
   try {
     // ── free gates ──────────────────────────────────────────────────────────
-    if (!c.enabled || !aiReplyService.isConfigured()) return { handled: false, reason: "disabled" };
+    if (!c.enabled) return { handled: false, reason: "disabled" };
     if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
     // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
-    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply isActive");
+    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
     if (!fresh?.isActive || !fresh.settings?.aiAutoReply?.enabled) return { handled: false, reason: "property_off" };
     if ((await getEffectivePlan(tenantId)) !== "pro") return { handled: false, reason: "not_pro" };
 
+    const link = helply.linkFor(fresh);
+    if (!link && !aiReplyService.isConfigured()) return { handled: false, reason: "disabled" };
+
     const convo = await Conversation.findById(conversationId);
     if (!convo || convo.status === "closed") return { handled: false, reason: "closed" };
-    if (await agentOnline(tenantId)) return { handled: false, reason: "agent_online" };
+    const isOnline = online ?? !!(await agentOnline(tenantId));
+
+    if (link) {
+      if (isOnline) return await helplyReply({ io, fresh, link, convo, content, c, online: true });
+      // One AI run per conversation at a time (atomic lock; expires so a crash can't wedge it).
+      const now = new Date();
+      const locked = await Conversation.findOneAndUpdate(
+        { _id: convo._id, $or: [{ aiLockUntil: null }, { aiLockUntil: { $lt: now } }] },
+        { $set: { aiLockUntil: new Date(now.getTime() + 40000) } }
+      );
+      if (!locked) return { handled: false, reason: "busy" };
+      lockHeld = true;
+      return await helplyReply({ io, fresh, link, convo, content, c, online: false });
+    }
+
+    if (isOnline) return { handled: false, reason: "agent_online" };
 
     // One AI run per conversation at a time (atomic lock; expires so a crash can't wedge it).
     const now = new Date();

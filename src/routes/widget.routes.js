@@ -17,6 +17,17 @@ router.post("/visitor", widgetController.registerVisitor);
 
 // ─── Visitor-authenticated routes ─────────────────────────────────────────────
 
+// POST /api/v1/widget/visitor/identify
+// The host page passes a token its own backend signed for this visitor
+// (ChatFlow.identify(token)). Stored opaquely and relayed to Helply, which
+// verifies it; ChatFlow never trusts it. Empty string clears it.
+router.post(
+  "/visitor/identify",
+  protectVisitor,
+  [body("identityToken").isString().isLength({ max: 4096 }).withMessage("identityToken must be a string up to 4096 characters")],
+  widgetController.identifyVisitor
+);
+
 // GET /api/v1/widget/conversations
 // Returns the visitor's conversation history
 router.get(

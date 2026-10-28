@@ -88,6 +88,14 @@ const propertySchema = new mongoose.Schema(
           maxlength: 300,
         },
       },
+      // Pro only: use Helply (external AI) instead of the built-in model for AI replies.
+      // relayKeyEnc is encrypted and select:false; clients only ever see relayKeyPrefix.
+      helply: {
+        enabled: { type: Boolean, default: false },
+        baseUrl: { type: String, default: null, maxlength: 300 },
+        relayKeyEnc: { type: String, default: null, select: false },
+        relayKeyPrefix: { type: String, default: null },
+      },
       // Pro only: widget appearance (audit F-19). Only allowlisted values —
       // no arbitrary CSS or font URLs.
       logoUrl: { type: String, default: null, maxlength: 500 }, // https image shown in the panel header

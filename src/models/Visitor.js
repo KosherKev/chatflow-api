@@ -24,6 +24,9 @@ const visitorSchema = new mongoose.Schema(
       email: { type: String, default: null },
       phone: { type: String, default: null },
     },
+    // Short-lived identity token signed by the tenant's own backend (Helply). Opaque to
+    // ChatFlow: never shown to agents, never logged, never returned to clients.
+    identityToken: { type: String, default: null, select: false },
     // Lightweight geo from IP (populated lazily)
     geo: {
       country: { type: String, default: null },

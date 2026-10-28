@@ -329,7 +329,26 @@ const reportIssue = async (req, res) => {
   }
 };
 
+// ─── POST /widget/visitor/identify ────────────────────────────────────────────
+// Stores the tenant-signed identity token on the visitor session. Never logged or returned.
+const identifyVisitor = async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return badRequest(res, "Validation failed", errors.array());
+    const token = req.body.identityToken.trim();
+    await Visitor.updateOne(
+      { visitorId: req.visitor.visitorId, propertyId: req.visitor.propertyId },
+      { $set: { identityToken: token || null } }
+    );
+    return success(res, {}, "Identity saved");
+  } catch (err) {
+    console.error("identifyVisitor error:", err.message);
+    return error(res);
+  }
+};
+
 module.exports = {
+  identifyVisitor,
   initWidget,
   registerVisitor,
   getVisitorConversations,

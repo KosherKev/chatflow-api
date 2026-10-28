@@ -6,6 +6,7 @@ const { conversationRoom, tenantRoom, agentRoom } = require("../rooms");
 const emailService = require("../../services/email.service");
 const fcmService = require("../../services/fcm.service");
 const notificationBadge = require("../../services/notificationBadge.service");
+const helply = require("../../services/helply.service");
 const { checkAgentAssignable } = require("../../services/agentScope.service");
 
 // @bevingh/fulfillment is ESM-only, so it's loaded with import() (cached after the first call).
@@ -154,6 +155,8 @@ const agentHandler = (io, socket) => {
       });
 
       const agent = await Agent.findById(socket.agentId).select("name avatar");
+      if (convo.status === "pending") helply.notifyEvent(conversationId, "agent_joined");
+      helply.notifyEvent(conversationId, "agent_message", message.content);
 
       // Emit to everyone in the conversation room (visitor + other agents)
       io.to(conversationRoom(conversationId)).emit("message:new", {

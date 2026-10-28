@@ -1,3 +1,4 @@
+const helply = require("../services/helply.service");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const Visitor = require("../models/Visitor");
@@ -175,6 +176,7 @@ const assignConversation = async (req, res) => {
       });
     }
 
+    helply.notifyEvent(conversation._id, "agent_joined");
     return success(res, { conversation }, "Conversation assigned successfully");
   } catch (err) {
     console.error("assignConversation error:", err);
@@ -196,6 +198,7 @@ const closeConversation = async (req, res) => {
 
     if (!conversation) return notFound(res, "Conversation not found or already closed");
 
+    helply.notifyEvent(conversation._id, "conversation_closed");
     return success(res, { conversation }, "Conversation closed");
   } catch (err) {
     console.error("closeConversation error:", err);
@@ -217,6 +220,7 @@ const reopenConversation = async (req, res) => {
 
     if (!conversation) return notFound(res, "Conversation not found or not closed");
 
+    helply.notifyEvent(conversation._id, "conversation_reopened");
     return success(res, { conversation }, "Conversation reopened");
   } catch (err) {
     console.error("reopenConversation error:", err);

@@ -60,6 +60,9 @@ router.put(
       .optional()
       .isString().trim().isLength({ min: 1, max: 300 })
       .withMessage("aiAutoReply.fallbackMessage must be 1–300 characters"),
+    body("settings.helply.enabled").optional().isBoolean().withMessage("helply.enabled must be a boolean"),
+    body("settings.helply.baseUrl").optional().isString().isLength({ max: 300 }).withMessage("helply.baseUrl is too long"),
+    body("settings.helply.relayKey").optional().isString().isLength({ max: 200 }).withMessage("helply.relayKey is too long"),
     body("settings.welcomeMessage")
       .optional()
       .isLength({ max: 200 })

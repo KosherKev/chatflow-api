@@ -3,6 +3,7 @@ const Property = require("../models/Property");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { getEffectivePlanForRequest } = require("../services/entitlement.service");
 const inlet = require("../services/inlet.service");
+const helply = require("../services/helply.service");
 
 // helper — resolve tenantId from either tenant or agent on req
 const resolveTenantId = (req) => (req.tenant?._id || req.agent?.tenantId).toString();
@@ -54,6 +55,7 @@ const listProperties = async (req, res) => {
             p.settings?.aiAutoReply?.fallbackMessage ??
             "Thanks for your message! A team member will get back to you as soon as they're online.",
         },
+        helply: helply.publicSettings(p),
       },
     }));
     return success(res, { properties: pruned, count: pruned.length });
@@ -100,7 +102,7 @@ const getProperty = async (req, res) => {
       isActive:   property.isActive,
       createdAt:  property.createdAt,
       updatedAt:  property.updatedAt,
-      settings:   property.settings,
+      settings:   { ...property.settings, helply: helply.publicSettings(property) },
     };
     return success(res, { property: p });
   } catch (err) {
@@ -167,6 +169,38 @@ const updateProperty = async (req, res) => {
         if (settings.aiAutoReply.fallbackMessage !== undefined) property.settings.aiAutoReply.fallbackMessage = settings.aiAutoReply.fallbackMessage;
       }
 
+      // Helply (external AI): Pro only to turn on. The relay key is validated against
+      // Helply, stored encrypted, and never returned (only a prefix).
+      if (settings.helply) {
+        const h = settings.helply;
+        const prop = await Property.findById(property._id).select("+settings.helply.relayKeyEnc");
+        if (h.enabled === true && plan !== "pro") return forbidden(res, "Helply AI replies require a Pro plan.");
+        if (h.baseUrl !== undefined || h.relayKey !== undefined) {
+          const baseUrl = helply.normalizeBaseUrl(h.baseUrl ?? property.settings.helply?.baseUrl);
+          if (!baseUrl) return badRequest(res, "Helply base URL must be a valid https URL");
+          const key = typeof h.relayKey === "string" && h.relayKey.trim() ? h.relayKey.trim() : null;
+          const relayKey = key || (prop.settings.helply?.relayKeyEnc ? helply.decrypt(prop.settings.helply.relayKeyEnc) : null);
+          if (!relayKey) return badRequest(res, "Helply relay key is required");
+          if (key || h.baseUrl !== undefined) {
+            const check = await helply.getConfig({ baseUrl, relayKey });
+            if (!check.ok) {
+              return badRequest(res, check.status === 401 ? "Helply rejected that relay key" : "Could not reach Helply at that URL");
+            }
+          }
+          property.settings.helply.baseUrl = baseUrl;
+          if (key) {
+            property.settings.helply.relayKeyEnc = helply.encrypt(key);
+            property.settings.helply.relayKeyPrefix = key.slice(0, 12);
+          }
+        }
+        if (h.enabled !== undefined) {
+          if (h.enabled === true && !(property.settings.helply.baseUrl && (property.settings.helply.relayKeyEnc || prop.settings.helply?.relayKeyEnc))) {
+            return badRequest(res, "Add a Helply base URL and relay key before turning it on");
+          }
+          property.settings.helply.enabled = !!h.enabled;
+        }
+      }
+
       // Pro-only settings
       if (plan === "pro") {
         if (settings.domainRestrictionEnabled !== undefined)
@@ -185,7 +219,9 @@ const updateProperty = async (req, res) => {
     }
 
     await property.save();
-    return success(res, { property }, "Property updated successfully");
+    const out = property.toObject();
+    out.settings.helply = helply.publicSettings(property);
+    return success(res, { property: out }, "Property updated successfully");
   } catch (err) {
     console.error("updateProperty error:", err);
     return error(res);

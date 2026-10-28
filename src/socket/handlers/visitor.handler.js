@@ -309,9 +309,10 @@ const visitorHandler = (io, socket) => {
       // agent is online. If it posted anything, skip the static auto-response so the
       // visitor doesn't get two replies. Never throws (see aiReply.orchestrator).
       let aiHandled = false;
-      if (!onlineAgent) {
-        aiHandled = (await aiReply.maybeReply({ io, property, conversationId: convo._id, content: content.trim() })).handled;
-      }
+      // Always asked, even with an agent online: a Helply-linked property still records the message.
+      aiHandled = (await aiReply.maybeReply({
+        io, property, conversationId: convo._id, content: content.trim(), agentOnline: !!onlineAgent,
+      })).handled;
 
       if (isNewConvo && !onlineAgent && !aiHandled && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
         // Only fire auto-response if within operating hours
