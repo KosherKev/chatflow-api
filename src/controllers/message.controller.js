@@ -3,7 +3,7 @@ const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
 const flood = require("../services/floodControl.service");
-const { success, error, badRequest, notFound } = require("../utils/apiResponse");
+const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { getIO } = require("../socket");
 const { checkAgentAssignable } = require("../services/agentScope.service");
 const { conversationRoom, tenantRoom } = require("../socket/rooms");
@@ -171,4 +171,80 @@ const markRead = async (req, res) => {
   }
 };
 
-module.exports = { sendMessage, markRead };
+// ─── Edit / Delete (agent's own messages) ─────────────────────────────────────
+
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+// An agent may change only the human messages they sent themselves. The tenant
+// owner's REST messages are stored with senderId "system" (no agent id).
+const canModify = (req, message) => {
+  if (message.senderType !== "agent" || message.isAi || message.deletedAt) return false;
+  const agentId = req.agent?._id ? req.agent._id.toString() : "system";
+  return message.senderId === agentId;
+};
+
+const broadcastUpdate = (message) => {
+  const io = getIO();
+  if (!io) return;
+  io.to(conversationRoom(message.conversationId.toString())).emit("message:updated", {
+    conversationId: message.conversationId.toString(),
+    message: {
+      _id: message._id.toString(),
+      conversationId: message.conversationId.toString(),
+      content: message.content,
+      attachments: message.attachments || [],
+      editedAt: message.editedAt,
+      deletedAt: message.deletedAt,
+      updatedAt: message.updatedAt,
+    },
+  });
+};
+
+const editMessage = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const content = typeof req.body.content === "string" ? req.body.content.trim() : "";
+    if (!content) return badRequest(res, "content is required");
+    if (content.length > 5000) return badRequest(res, "content is too long");
+
+    const message = await Message.findOne({ _id: req.params.messageId, tenantId });
+    if (!message) return notFound(res, "Message not found");
+    if (!canModify(req, message)) return forbidden(res, "You can only edit your own messages");
+    if (message.type !== "text") return badRequest(res, "Only text messages can be edited");
+    if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) {
+      return badRequest(res, "Messages can only be edited within 15 minutes of sending");
+    }
+
+    if (content !== message.content) {
+      message.content = content;
+      message.editedAt = new Date();
+      await message.save();
+      broadcastUpdate(message);
+    }
+    return success(res, { message }, "Message edited");
+  } catch (err) {
+    console.error("editMessage error:", err);
+    return error(res);
+  }
+};
+
+const deleteMessage = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const message = await Message.findOne({ _id: req.params.messageId, tenantId });
+    if (!message) return notFound(res, "Message not found");
+    if (!canModify(req, message)) return forbidden(res, "You can only delete your own messages");
+
+    message.content = "";
+    message.attachments = [];
+    message.deletedAt = new Date();
+    await message.save();
+    broadcastUpdate(message);
+    return success(res, { message }, "Message deleted");
+  } catch (err) {
+    console.error("deleteMessage error:", err);
+    return error(res);
+  }
+};
+
+module.exports = { sendMessage, markRead, editMessage, deleteMessage };

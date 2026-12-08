@@ -42,6 +42,10 @@ const messageSchema = new mongoose.Schema(
         size:      { type: Number }, // bytes
       },
     ],
+    // Set when an agent edits / deletes their own message (soft delete: the row
+    // stays so the thread keeps its shape; content and attachments are cleared).
+    editedAt:  { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
     isRead:  { type: Boolean, default: false },
     readAt:  { type: Date, default: null },
     // AI auto-reply messages are stored as senderType "agent" (every client already

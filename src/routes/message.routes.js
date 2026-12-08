@@ -22,4 +22,15 @@ router.post(
 // Agent-only: mark a specific message as read
 router.put("/:messageId/read", protect, messageController.markRead);
 
+// PUT /api/v1/messages/:messageId   { content }  — edit own message (15 min window)
+router.put(
+  "/:messageId",
+  protect,
+  [body("content").isString().trim().notEmpty().withMessage("content is required")],
+  messageController.editMessage
+);
+
+// DELETE /api/v1/messages/:messageId — delete own message for everyone (soft)
+router.delete("/:messageId", protect, messageController.deleteMessage);
+
 module.exports = router;

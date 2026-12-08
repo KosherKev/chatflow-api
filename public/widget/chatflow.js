@@ -100,6 +100,8 @@
     "#cf-bubble.cf-open .cf-chat-icon  { display: none; }",
     "#cf-bubble.cf-open .cf-close-icon { display: block; }",
 
+    ".cf-msg-bubble.cf-deleted { font-style: italic !important; opacity: .65 !important; }",
+
     /* ── Unread badge ── */
     "#cf-badge { position: fixed; z-index: 2147483641; min-width: 22px; height: 22px; padding: 0 6px;",
     "  border-radius: 11px; background: #ef4444; color: #fff;",
@@ -123,7 +125,6 @@
     "@media (max-width: 480px) {",
     "  #cf-panel { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0;",
     "    bottom: 0 !important; right: 0 !important; left: 0 !important; top: 0 !important; }",
-    "  #cf-bubble { bottom: 20px !important; }",
     "}",
 
     /* ── Header ── */
@@ -425,6 +426,106 @@
     (document.body || document.head).appendChild(styleEl);
   }
 
+  // ── Drag the launcher anywhere on the host page ─────────────────────────────
+  // The bubble can be dragged (mouse or touch); the badge follows it and the
+  // chat panel opens on whichever side has room. The spot is remembered per
+  // widget in localStorage. A drag never counts as a click.
+  function makeDraggable(bubble, badge, panel, widgetKey) {
+    var KEY = "cf-pos:" + widgetKey;
+    var SIZE = 60, EDGE = 8, GAP = 12, BADGE = 22;
+    var pos = null; // {x, y} = bubble's left/top in px
+
+    function vw() { return document.documentElement.clientWidth || window.innerWidth; }
+    function vh() { return window.innerHeight; }
+    function clamp(p) {
+      return {
+        x: Math.min(Math.max(EDGE, p.x), Math.max(EDGE, vw() - SIZE - EDGE)),
+        y: Math.min(Math.max(EDGE, p.y), Math.max(EDGE, vh() - SIZE - EDGE))
+      };
+    }
+    function important(node, prop, val) { node.style.setProperty(prop, val, "important"); }
+
+    function apply() {
+      if (!pos) return;
+      pos = clamp(pos);
+      bubble.style.left = pos.x + "px"; bubble.style.top = pos.y + "px";
+      bubble.style.right = "auto"; bubble.style.bottom = "auto";
+
+      var onRight = pos.x + SIZE / 2 > vw() / 2;
+      badge.style.left = (onRight ? pos.x + SIZE - BADGE + 4 : pos.x - 4) + "px";
+      badge.style.top = (pos.y - 4) + "px";
+      badge.style.right = "auto"; badge.style.bottom = "auto";
+
+      // Open the panel above the bubble when it sits in the lower half,
+      // below it otherwise; shrink it to the space actually available.
+      var above = pos.y + SIZE / 2 > vh() / 2;
+      var room = above ? pos.y - GAP - EDGE : vh() - (pos.y + SIZE) - GAP - EDGE;
+      important(panel, "max-height", Math.max(280, Math.min(600, room)) + "px");
+      if (above) { panel.style.top = "auto"; panel.style.bottom = (vh() - pos.y + GAP) + "px"; }
+      else { panel.style.bottom = "auto"; panel.style.top = (pos.y + SIZE + GAP) + "px"; }
+      if (onRight) { panel.style.left = "auto"; panel.style.right = Math.max(EDGE, vw() - pos.x - SIZE) + "px"; }
+      else { panel.style.right = "auto"; panel.style.left = Math.max(EDGE, pos.x) + "px"; }
+    }
+
+    function load() {
+      try {
+        var raw = window.localStorage.getItem(KEY);
+        if (!raw) return null;
+        var o = JSON.parse(raw);
+        // Stored as fractions of the viewport so it survives resizes.
+        if (typeof o.fx === "number" && typeof o.fy === "number") {
+          return { x: o.fx * (vw() - SIZE), y: o.fy * (vh() - SIZE) };
+        }
+      } catch (e) {}
+      return null;
+    }
+    function save() {
+      try {
+        window.localStorage.setItem(KEY, JSON.stringify({
+          fx: pos.x / Math.max(1, vw() - SIZE), fy: pos.y / Math.max(1, vh() - SIZE)
+        }));
+      } catch (e) {}
+    }
+
+    var saved = load();
+    if (saved) { pos = saved; apply(); }
+
+    var start = null, moved = false, justDragged = false;
+    bubble.style.touchAction = "none";
+
+    bubble.addEventListener("pointerdown", function(e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      var r = bubble.getBoundingClientRect();
+      start = { px: e.clientX, py: e.clientY, bx: r.left, by: r.top };
+      moved = false;
+      try { bubble.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    bubble.addEventListener("pointermove", function(e) {
+      if (!start) return;
+      var dx = e.clientX - start.px, dy = e.clientY - start.py;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 6) return; // still a click
+      moved = true;
+      bubble.style.transition = "none";
+      pos = { x: start.bx + dx, y: start.by + dy };
+      apply();
+    });
+    function end(e) {
+      if (!start) return;
+      try { bubble.releasePointerCapture(e.pointerId); } catch (err) {}
+      start = null;
+      bubble.style.transition = "";
+      if (moved) { justDragged = true; save(); setTimeout(function() { justDragged = false; }, 0); }
+    }
+    bubble.addEventListener("pointerup", end);
+    bubble.addEventListener("pointercancel", end);
+    // Runs before the open/close handler and swallows the click a drag ends with.
+    bubble.addEventListener("click", function(e) {
+      if (justDragged) { e.stopImmediatePropagation(); e.preventDefault(); }
+    }, true);
+
+    window.addEventListener("resize", function() { if (pos) apply(); });
+  }
+
   // ── Build DOM ───────────────────────────────────────────────────────────────
   function buildDOM(config) {
     var color   = config.settings.color    || "#6366f1";
@@ -630,6 +731,9 @@
     wrapper.appendChild(panel);
 
     document.body.appendChild(wrapper);
+    if (config.settings.draggable !== false) {
+      makeDraggable(bubble, badge, panel, WIDGET_ID || "default");
+    }
     // Inject styles AFTER appending to body so the <style> tag is last
     // in document order, giving it the highest cascade priority over
     // any framework CSS (Tailwind, Bootstrap, Next.js global styles, etc.)
@@ -838,11 +942,14 @@
         a.rel = "noopener";
         a.textContent = msg.attachments[0].name || "Download file";
         bubble.appendChild(a);
+      } else if (msg.deletedAt) {
+        bubble = el("div", { class: "cf-msg-bubble cf-deleted" });
+        bubble.textContent = "This message was deleted";
       } else {
         bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
       }
       var timeEl = el("div", { class: "cf-msg-time" });
-      timeEl.textContent = fmtTime(msg.createdAt || Date.now());
+      timeEl.textContent = fmtTime(msg.createdAt || Date.now()) + (msg.editedAt && !msg.deletedAt ? " · edited" : "");
 
       var msgAttrs = { class: _msgClass(msg, isVisitor) };
       // Stamp the server _id (or a temp id for optimistic messages) so
@@ -859,6 +966,28 @@
 
     if (scroll !== false) {
       dom.messages.scrollTop = dom.messages.scrollHeight;
+    }
+  }
+
+  // An agent edited or deleted a message already on screen.
+  function applyMessageUpdate(dom, m) {
+    if (!m || !m._id) return;
+    var nodes = dom.messages.querySelectorAll("[data-msg-id]");
+    var node = null;
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute("data-msg-id") === String(m._id)) { node = nodes[i]; break; }
+    }
+    if (!node) return;
+    var bubble = node.querySelector(".cf-msg-bubble");
+    var timeEl = node.querySelector(".cf-msg-time");
+    if (!bubble) return;
+    if (m.deletedAt) {
+      bubble.className = "cf-msg-bubble cf-deleted";
+      bubble.textContent = "This message was deleted";
+      if (timeEl) timeEl.textContent = (timeEl.textContent || "").replace(/ · edited$/, "");
+    } else {
+      bubble.innerHTML = _escapeHtml(m.content || "");
+      if (timeEl && !/ · edited$/.test(timeEl.textContent || "")) timeEl.textContent += " · edited";
     }
   }
 
@@ -1472,6 +1601,9 @@
     });
 
     // ── New message ──────────────────────────────────────────────────────────
+    socket.on("message:updated", function(data) {
+      if (data && data.message) applyMessageUpdate(dom, data.message);
+    });
     socket.on("message:new", function(data) {
       var msg = data.message;
       if (!msg) return;

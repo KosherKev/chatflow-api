@@ -270,7 +270,7 @@ const getMessages = async (req, res) => {
     }
 
     const rawMessages = await Message.find(query)
-      .select("_id conversationId tenantId senderId senderType type content attachments isRead readAt createdAt updatedAt")
+      .select("_id conversationId tenantId senderId senderType type content attachments isRead readAt editedAt deletedAt createdAt updatedAt")
       .sort({ createdAt: 1 })
       .skip(skip)
       .limit(take)
