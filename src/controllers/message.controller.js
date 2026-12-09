@@ -12,6 +12,9 @@ const { conversationRoom, tenantRoom } = require("../socket/rooms");
 const resolveTenantId = (req) =>
   (req.tenant?._id || req.agent?.tenantId).toString();
 
+const findDuplicate = (conversationId, senderId, clientId) =>
+  clientId ? Message.findOne({ conversationId, senderId, clientId }) : null;
+
 // ─── Send Message (REST fallback) ─────────────────────────────────────────────
 // Used when Socket.IO is unavailable (e.g. mobile app offline send, server-side bots)
 // Supports both agent-side (Bearer agent/tenant token) and visitor-side (Bearer visitorToken)
@@ -19,6 +22,8 @@ const resolveTenantId = (req) =>
 const sendMessage = async (req, res) => {
   try {
     const { conversationId, content, type = "text" } = req.body;
+    const clientId = typeof req.body.clientId === "string" && req.body.clientId ? req.body.clientId.slice(0, 64) : null;
+    const replyToId = req.body.replyToId || null;
 
     if (!conversationId) return badRequest(res, "conversationId is required");
     if (!content?.trim()) return badRequest(res, "content is required");
@@ -51,6 +56,9 @@ const sendMessage = async (req, res) => {
       senderType = "visitor";
       tenantId = visitor.tenantId;
 
+      const dup = await findDuplicate(conversationId, senderId, clientId);
+      if (dup) return success(res, { message: dup }, "Message sent", 200);
+
       await Conversation.findByIdAndUpdate(conversationId, {
         $inc: { unreadByAgent: 1 },
         updatedAt: new Date(),
@@ -69,6 +77,9 @@ const sendMessage = async (req, res) => {
 
       senderId = agentId ? agentId.toString() : "system";
       senderType = "agent";
+
+      const dup = await findDuplicate(conversationId, senderId, clientId);
+      if (dup) return success(res, { message: dup }, "Message sent", 200);
 
       // A scoped agent's first reply would auto-assign them — block it, visibly (audit F-22).
       if (agentId && conversation.status === "pending") {
@@ -89,14 +100,40 @@ const sendMessage = async (req, res) => {
       await Conversation.findByIdAndUpdate(conversationId, updates);
     }
 
-    const message = await Message.create({
-      conversationId,
-      tenantId,
-      senderId,
-      senderType,
-      type,
-      content: content.trim(),
-    });
+    // Quote of the message being replied to (must be in this same conversation).
+    let replyTo;
+    if (replyToId) {
+      const original = await Message.findOne({ _id: replyToId, conversationId }).lean();
+      if (original) {
+        replyTo = {
+          messageId: original._id,
+          senderType: original.senderType,
+          type: original.type,
+          content: original.deletedAt ? "" : (original.content || "").slice(0, 200),
+        };
+      }
+    }
+
+    let message;
+    try {
+      message = await Message.create({
+        conversationId,
+        tenantId,
+        senderId,
+        senderType,
+        type,
+        content: content.trim(),
+        ...(clientId ? { clientId } : {}),
+        ...(replyTo ? { replyTo } : {}),
+      });
+    } catch (e) {
+      // Two simultaneous attempts of the same send: the loser returns the winner.
+      if (e && e.code === 11000 && clientId) {
+        const dup = await findDuplicate(conversationId, senderId, clientId);
+        if (dup) return success(res, { message: dup }, "Message sent", 200);
+      }
+      throw e;
+    }
 
     // Broadcast via socket so the widget and other connected clients
     // receive the message in real-time without polling.
@@ -116,6 +153,10 @@ const sendMessage = async (req, res) => {
           type,
           content: message.content,
           attachments: [],
+          replyTo: replyTo
+            ? { ...replyTo, messageId: replyTo.messageId.toString() }
+            : undefined,
+          reactions: [],
           isRead: false,
           createdAt: message.createdAt,
           updatedAt: message.createdAt,
@@ -193,6 +234,7 @@ const broadcastUpdate = (message) => {
       conversationId: message.conversationId.toString(),
       content: message.content,
       attachments: message.attachments || [],
+      reactions: message.reactions || [],
       editedAt: message.editedAt,
       deletedAt: message.deletedAt,
       updatedAt: message.updatedAt,
@@ -247,4 +289,33 @@ const deleteMessage = async (req, res) => {
   }
 };
 
-module.exports = { sendMessage, markRead, editMessage, deleteMessage };
+// ─── Reactions ────────────────────────────────────────────────────────────────
+
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+// PUT /messages/:messageId/reaction { emoji }  — sets this agent's reaction;
+// an empty / null emoji, or the same emoji again, clears it.
+const reactToMessage = async (req, res) => {
+  try {
+    const tenantId = resolveTenantId(req);
+    const emoji = typeof req.body.emoji === "string" ? req.body.emoji : "";
+    if (emoji && !REACTIONS.includes(emoji)) return badRequest(res, "Unsupported reaction");
+
+    const message = await Message.findOne({ _id: req.params.messageId, tenantId });
+    if (!message) return notFound(res, "Message not found");
+    if (message.deletedAt) return badRequest(res, "Message was deleted");
+
+    const agentId = req.agent?._id ? req.agent._id.toString() : "system";
+    const current = message.reactions.find((r) => r.agentId === agentId);
+    message.reactions = message.reactions.filter((r) => r.agentId !== agentId);
+    if (emoji && current?.emoji !== emoji) message.reactions.push({ emoji, agentId });
+    await message.save();
+    broadcastUpdate(message);
+    return success(res, { message }, "Reaction updated");
+  } catch (err) {
+    console.error("reactToMessage error:", err);
+    return error(res);
+  }
+};
+
+module.exports = { sendMessage, markRead, editMessage, deleteMessage, reactToMessage };

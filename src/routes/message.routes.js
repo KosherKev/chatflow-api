@@ -13,6 +13,8 @@ router.post(
   [
     body("conversationId").notEmpty().withMessage("conversationId is required"),
     body("content").trim().notEmpty().withMessage("content is required"),
+    body("clientId").optional({ nullable: true }).isString().isLength({ max: 64 }).withMessage("Invalid clientId"),
+    body("replyToId").optional({ nullable: true }).isMongoId().withMessage("Invalid replyToId"),
     body("type").optional().isIn(["text", "image", "file"]).withMessage("Invalid message type"),
   ],
   messageController.sendMessage
@@ -21,6 +23,14 @@ router.post(
 // PUT /api/v1/messages/:messageId/read
 // Agent-only: mark a specific message as read
 router.put("/:messageId/read", protect, messageController.markRead);
+
+// PUT /api/v1/messages/:messageId/reaction  { emoji }  — react (empty emoji clears yours)
+router.put(
+  "/:messageId/reaction",
+  protect,
+  [body("emoji").optional({ nullable: true }).isString().withMessage("emoji must be a string")],
+  messageController.reactToMessage
+);
 
 // PUT /api/v1/messages/:messageId   { content }  — edit own message (15 min window)
 router.put(
