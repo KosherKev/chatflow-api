@@ -257,7 +257,7 @@ test("a bare greeting gets a greeting back: free, no model call, once; a greetin
   assert.deepEqual(first.r, { handled: true, kind: "greeting" });
   const [m] = await aiMessages(w);
   assert.equal(m.aiKind, "greeting");
-  assert.equal(m.content, "Hi there! How can I help you today?");
+  assert.equal(m.content, "Hi there! Welcome to Osu Shop. How can I help you today?");
   assert.equal(await balance(w), 2, "greetings cost nothing");
   assert.equal(fakeAi.calls.length, 0);
 
@@ -269,13 +269,13 @@ test("a bare greeting gets a greeting back: free, no model call, once; a greetin
   assert.deepEqual(q.r, { handled: true, kind: "answer" }, "real questions still get answered after a greeting");
 });
 
-test("greeting uses the property's welcome message when it has one enabled", async () => {
+test("greeting is its own friendly line, never the property's offline welcome message", async () => {
   const w = await world();
   await M.Property().findByIdAndUpdate(w.property._id, { "settings.autoResponse.enabled": true, "settings.autoResponse.message": "Welcome to Osu Shop!" });
   w.property = await M.Property().findById(w.property._id);
   const { r } = await ask(w, "hey");
   assert.equal(r.kind, "greeting");
-  assert.equal((await aiMessages(w))[0].content, "Welcome to Osu Shop!");
+  assert.equal((await aiMessages(w))[0].content, "Hi there! Welcome to Osu Shop. How can I help you today?");
 });
 
 test("no knowledge base at all → the fallback", async () => {
