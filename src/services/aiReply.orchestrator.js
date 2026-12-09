@@ -21,6 +21,9 @@ const { tokenize } = require("./knowledge/tokenize");
 const inlet = require("./inlet.service");
 const helply = require("./helply.service");
 const Visitor = require("../models/Visitor");
+const emailService = require("./email.service");
+const fcmService = require("./fcm.service");
+const notificationBadge = require("./notificationBadge.service");
 
 // inlet flag that can switch AI replies off without a redeploy. Fails open: a missing
 // flag, an unconfigured inlet or an inlet outage leave AI on. AI_REPLY_ENABLED=false
@@ -77,7 +80,7 @@ const typing = (io, convoId, isTyping) =>
 // ── Helply path ──────────────────────────────────────────────────────────────
 // Helply is the AI; ChatFlow keeps its gates, credits and inbox. Every visitor message is
 // relayed (even with an agent online, so Helply's transcript is complete); Helply stays silent then.
-const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
+const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode = false }) => {
   const tenantId = fresh.tenantId;
   const visitor = await Visitor.findById(convo.visitorId).select("visitorId +identityToken");
   const payload = {
@@ -99,12 +102,13 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
   const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
   const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
   const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
-  if (answers >= c.maxReplies) { helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {}); return { handled: false, reason: "cap" }; }
-  if (aiMsgs[0] && Date.now() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+  if (!aiMode && answers >= c.maxReplies) { helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {}); return { handled: false, reason: "cap" }; }
+  if (!aiMode && aiMsgs[0] && Date.now() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
 
   const reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
   if (!reservation.ok) {
     creditNotices.notify(tenantId, 0);
+    if (aiMode) await handBack(io, convo, tenantId, { content, reason: "no_credits" });
     return { handled: false, reason: "no_credits" };
   }
   creditNotices.notify(tenantId, reservation.balance);
@@ -130,6 +134,11 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
     // Never lose the visitor's message: show Helply's fallback text if reachable, else ours, and mark for a human.
     let text = null;
     if (r.status !== 401 && r.status !== 0) text = (await helply.getConfig(link)).data?.fallbackMessage || null;
+    if (aiMode) {
+      const res = await sendFallback(text);
+      await handBack(io, convo, tenantId, { content, reason: "helply_error" });
+      return res;
+    }
     await Conversation.updateOne({ _id: convo._id }, { $set: { status: "pending" } });
     io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending" });
     return sendFallback(text);
@@ -140,7 +149,7 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
 
   // A human may have arrived while Helply was thinking.
   const after = await Conversation.findById(convo._id).select("status");
-  if (after?.status === "closed" || (await agentOnline(tenantId))) {
+  if (after?.status === "closed" || (!aiMode && (await agentOnline(tenantId)))) {
     await refund("agent arrived; reply discarded");
     return { handled: false, reason: "handoff" };
   }
@@ -148,18 +157,70 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online }) => {
   const text = d.reply?.text ? String(d.reply.text).slice(0, 1000) : null;
   if (!text) {
     await refund(d.suppressed ? `suppressed: ${String(d.suppressed).slice(0, 40)}` : "no reply");
-    if (d.needsHuman) await routeToHuman(io, convo, tenantId);
+    if (d.needsHuman) await (aiMode ? handBack(io, convo, tenantId, { content, reason: "needs_human" }) : routeToHuman(io, convo, tenantId));
     return { handled: false, reason: d.suppressed || "no_reply" };
   }
 
   await postAiMessage({ io, convo, tenantId, content: text, kind: "answer" });
-  if (d.needsHuman) await routeToHuman(io, convo, tenantId);
+  if (d.needsHuman) await (aiMode ? handBack(io, convo, tenantId, { content, reason: "needs_human" }) : routeToHuman(io, convo, tenantId));
   return { handled: true, kind: "answer" };
 };
 
 const routeToHuman = async (io, convo, tenantId) => {
   await Conversation.updateOne({ _id: convo._id, status: { $ne: "closed" } }, { $set: { status: "pending" } });
   io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending", needsHuman: true });
+};
+
+// The AI agent couldn't (or can't) answer: give the chat back to people and, unlike
+// everything else the AI agent does, notify them. Idempotent: only the first call
+// that finds aiHandled still set sends the alert.
+const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {}) => {
+  const flipped = await Conversation.findOneAndUpdate(
+    { _id: convo._id, aiHandled: true },
+    { $set: { aiHandled: false, status: "pending" } },
+    { new: true }
+  );
+  if (!flipped) return;
+  io.to(tenantRoom(String(tenantId))).emit("conversation:updated", {
+    conversationId: convo._id, status: "pending", aiHandled: false, needsHuman: true, reason,
+  });
+  try {
+    const [agents, property, visitor] = await Promise.all([
+      Agent.find({ tenantId, status: "active" }).select("email fcmTokens").lean(),
+      Property.findById(convo.propertyId).select("name").lean(),
+      Visitor.findById(convo.visitorId).select("metadata").lean(),
+    ]);
+    const name = property?.name || "your site";
+    const preview = String(content || convo.subject || "A visitor needs a person").slice(0, 80);
+    if (agents.length) {
+      emailService.sendNewConversationNotification(
+        agents.map((a) => a.email), name, `AI agent handed this back: ${preview}`, visitor?.metadata || {}, String(convo._id)
+      );
+      const fcmAgents = agents.filter((a) => a.fcmTokens?.length).map((a) => ({ fcmToken: a.fcmTokens[a.fcmTokens.length - 1].token }));
+      if (fcmAgents.length) {
+        fcmService.sendNewConversationPush(fcmAgents, name, preview, String(convo._id), await notificationBadge.getBadgeCount(tenantId));
+      }
+    }
+  } catch (e) {
+    console.error("handBack notify failed:", e.message);
+  }
+};
+
+// Right after the AI agent is assigned: answer what the visitor is still waiting on
+// (every visitor message since the last human/AI reply, as one question).
+const answerPending = async ({ io, conversationId }) => {
+  const convo = await Conversation.findById(conversationId);
+  if (!convo || !convo.aiHandled || convo.status === "closed") return { handled: false, reason: "not_ai" };
+  const recent = await Message.find({ conversationId }).sort({ createdAt: -1 }).limit(40).select("senderType content deletedAt").lean();
+  const waiting = [];
+  for (const m of recent) {
+    if (m.senderType !== "visitor") break;
+    if (!m.deletedAt && m.content) waiting.unshift(m.content);
+  }
+  if (!waiting.length) return { handled: false, reason: "nothing_pending" };
+  const property = await Property.findById(convo.propertyId);
+  if (!property) return { handled: false, reason: "no_property" };
+  return maybeReply({ io, property, conversationId, content: waiting.join("\n"), agentOnline: false });
 };
 
 const maybeReply = async ({ io, property, conversationId, content, agentOnline: online }) => {
@@ -173,7 +234,8 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
     // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
     const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.autoResponse settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
-    if (!fresh?.isActive || !fresh.settings?.aiAutoReply?.enabled) return { handled: false, reason: "property_off" };
+    const convoPre = await Conversation.findById(conversationId).select("aiHandled").lean();
+    if (!fresh?.isActive || (!fresh.settings?.aiAutoReply?.enabled && !convoPre?.aiHandled)) return { handled: false, reason: "property_off" };
     if ((await getEffectivePlan(tenantId)) !== "pro") return { handled: false, reason: "not_pro" };
 
     const link = helply.linkFor(fresh);
@@ -181,10 +243,13 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
 
     const convo = await Conversation.findById(conversationId);
     if (!convo || convo.status === "closed") return { handled: false, reason: "closed" };
-    const isOnline = online ?? !!(await agentOnline(tenantId));
+    // AI agent assigned to this chat: no reply cap / cooldown / "agent online" gate,
+    // whole-history context, and failures hand the chat back instead of going quiet.
+    const aiMode = !!convo.aiHandled;
+    const isOnline = aiMode ? false : (online ?? !!(await agentOnline(tenantId)));
 
     if (link) {
-      if (isOnline) return await helplyReply({ io, fresh, link, convo, content, c, online: true });
+      if (isOnline) return await helplyReply({ io, fresh, link, convo, content, c, online: true, aiMode });
       // One AI run per conversation at a time (atomic lock; expires so a crash can't wedge it).
       const now = new Date();
       const locked = await Conversation.findOneAndUpdate(
@@ -193,7 +258,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
       );
       if (!locked) return { handled: false, reason: "busy" };
       lockHeld = true;
-      return await helplyReply({ io, fresh, link, convo, content, c, online: false });
+      return await helplyReply({ io, fresh, link, convo, content, c, online: false, aiMode });
     }
 
     if (isOnline) return { handled: false, reason: "agent_online" };
@@ -210,8 +275,8 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
     const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
     const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
-    if (answers >= c.maxReplies) return { handled: false, reason: "cap" };
-    if (aiMsgs[0] && now.getTime() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+    if (!aiMode && answers >= c.maxReplies) return { handled: false, reason: "cap" };
+    if (!aiMode && aiMsgs[0] && now.getTime() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
 
     // ── greeting (free): a bare "hello" gets a hello back, once per conversation ──
     if (isGreeting(content)) {
@@ -223,7 +288,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     }
 
     // ── retrieval (free) ────────────────────────────────────────────────────
-    const recent = await Message.find({ conversationId: convo._id }).sort({ createdAt: -1 }).limit(8).select("senderType content isAi").lean();
+    const recent = await Message.find({ conversationId: convo._id }).sort({ createdAt: -1 }).limit(aiMode ? 40 : 8).select("senderType content isAi").lean();
     const history = recent.reverse().map((m) => ({ role: m.senderType === "visitor" ? "visitor" : "assistant", content: m.content }));
     const priorVisitor = [...recent].reverse().filter((m) => m.senderType === "visitor").slice(1)[0];
     // A short follow-up ("and on Sunday?") is searched together with the previous question.
@@ -231,6 +296,14 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     const excerpts = await retrieve(property._id, query, { k: 4 });
 
     const fallback = async () => {
+      if (aiMode) {
+        // Tell the visitor a person will follow up (once), then give the chat back and alert the team.
+        if (!hadFallback && fresh.settings?.aiAutoReply?.fallbackMessage) {
+          await postAiMessage({ io, convo, tenantId, content: fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
+        }
+        await handBack(io, convo, tenantId, { content, reason: "cannot_answer" });
+        return { handled: true, kind: "fallback" };
+      }
       if (hadFallback) return { handled: false, reason: "fallback_already_sent" }; // say it once, then stay quiet
       await postAiMessage({ io, convo, tenantId, content: fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
       return { handled: true, kind: "fallback" };
@@ -242,6 +315,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     if (!reservation.ok) {
       reservation = null;
       creditNotices.notify(tenantId, 0); // fire and forget; never throws
+      if (aiMode) await handBack(io, convo, tenantId, { content, reason: "no_credits" });
       return { handled: false, reason: "no_credits" };
     }
     creditNotices.notify(tenantId, reservation.balance);
@@ -251,6 +325,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     try {
       out = await aiReplyService.generate({
         businessName: fresh.name, excerpts, history: history.slice(0, -1), message: content, timeoutMs: c.timeoutMs,
+        ...(aiMode ? { historyMessages: 30 } : {}),
       });
     } finally {
       typing(io, convo._id, false);
@@ -265,7 +340,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
 
     // ── handoff re-check: a human may have arrived while the model was thinking ─
     const after = await Conversation.findById(convo._id).select("status");
-    if (after?.status === "closed" || (await agentOnline(tenantId))) {
+    if (after?.status === "closed" || (!aiMode && (await agentOnline(tenantId)))) {
       await credits.refund(tenantId, reservation.reservationId, { note: "agent arrived; reply discarded" });
       reservation = null;
       return { handled: false, reason: "handoff" };
@@ -286,4 +361,4 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
   }
 };
 
-module.exports = { maybeReply, isGreeting };
+module.exports = { maybeReply, answerPending, isGreeting };

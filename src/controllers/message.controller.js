@@ -93,8 +93,9 @@ const sendMessage = async (req, res) => {
 
       // First agent reply — open the conversation and assign
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
+      updates.$set = { aiHandled: false }; // a human replied: they have the chat now
       if (conversation.status === "pending") {
-        updates.$set = { status: "open" };
+        updates.$set.status = "open";
         if (agentId) updates.$set.assignedAgentId = agentId;
       }
       await Conversation.findByIdAndUpdate(conversationId, updates);

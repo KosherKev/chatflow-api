@@ -43,6 +43,10 @@ const conversationSchema = new mongoose.Schema(
     // atomically (see visitor.handler) so a chatty or flooding visitor can't mail-bomb
     // the tenant's staff: one notification per conversation per NOTIFY_COOLDOWN_MS.
     lastAgentNotifiedAt: { type: Date, default: null },
+    // "AI agent" is the assignee: it answers every visitor message (no per-chat
+    // reply cap), reads the whole history, and the tenant is not notified unless
+    // it hands the chat back (can't answer / no credits). assignedAgentId stays null.
+    aiHandled: { type: Boolean, default: false },
     // Short-lived lock so only one AI reply runs per conversation at a time.
     aiLockUntil: { type: Date, default: null },
     // Helply ticket for this conversation (optional deep link from the inbox).

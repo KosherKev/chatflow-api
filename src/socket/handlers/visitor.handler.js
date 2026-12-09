@@ -185,7 +185,7 @@ const visitorHandler = (io, socket) => {
           { $set: { lastAgentNotifiedAt: new Date() } },
           { new: false }
         ).select("_id");
-        shouldNotify = !!claimed;
+        shouldNotify = !!claimed && !convo.aiHandled; // AI-handled chats stay silent until handed back
 
         // ── Push notification for assigned agent if they are offline ───────────
         // Only fires when there is an assigned agent who is currently offline.

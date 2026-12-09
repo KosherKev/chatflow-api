@@ -31,7 +31,7 @@ const LIMITS = { excerptChars: 6000, historyMessages: 6, historyChars: 500, mess
 const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const clip = (s, n) => (String(s ?? "").length > n ? String(s).slice(0, n) + "…" : String(s ?? ""));
 
-const buildPrompt = ({ businessName, excerpts, history, message }) => {
+const buildPrompt = ({ businessName, excerpts, history, message, historyMessages = LIMITS.historyMessages }) => {
   let budget = LIMITS.excerptChars;
   const kept = [];
   for (const e of excerpts) {
@@ -41,7 +41,7 @@ const buildPrompt = ({ businessName, excerpts, history, message }) => {
     kept.push(`<excerpt title="${esc(clip(e.title, 100))}">\n${esc(text)}\n</excerpt>`);
   }
   const convo = history
-    .slice(-LIMITS.historyMessages)
+    .slice(-historyMessages)
     .map((m) => `${m.role === "visitor" ? "Visitor" : "Assistant"}: ${esc(clip(m.content, LIMITS.historyChars))}`)
     .join("\n");
   const userContent = [
@@ -65,9 +65,9 @@ const sanitizeReply = (text) =>
  * @returns {Promise<{text:string, noAnswer:boolean, usage?:object}>}
  * Throws on adapter failure/timeout; the caller refunds.
  */
-const generate = async ({ businessName, excerpts, history, message, timeoutMs = 20000, maxOutputTokens = 300 }) => {
+const generate = async ({ businessName, excerpts, history, message, historyMessages, timeoutMs = 20000, maxOutputTokens = 300 }) => {
   if (!isConfigured()) throw new Error("AI adapter not configured");
-  const prompt = buildPrompt({ businessName, excerpts, history, message });
+  const prompt = buildPrompt({ businessName, excerpts, history, message, historyMessages });
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {

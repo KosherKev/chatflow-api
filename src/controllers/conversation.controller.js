@@ -5,6 +5,11 @@ const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
 const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { checkAgentAssignable } = require("../services/agentScope.service");
+const { getEffectivePlan } = require("../services/entitlement.service");
+const aiCredits = require("../services/aiCredits.service");
+const aiReply = require("../services/aiReply.orchestrator");
+const { getIO } = require("../socket");
+const { tenantRoom } = require("../socket/rooms");
 
 // helper — resolve tenantId from req
 const resolveTenantId = (req) =>
@@ -142,6 +147,12 @@ const assignConversation = async (req, res) => {
 
     if (!agentId) return badRequest(res, "agentId is required");
 
+    // Reassigning someone else's chat (force) is an owner/admin action.
+    const role = req.agent ? req.agent.role : "owner";
+    if (force && role === "agent") return forbidden(res, "Only an owner or admin can reassign a conversation");
+
+    if (agentId === "ai") return assignToAi(req, res, tenantId, conversationId);
+
     // Verify the agent belongs to this tenant and (Pro) is scoped to this
     // conversation's property (audit F-22).
     const target = await Conversation.findOne({ _id: conversationId, tenantId }).select("propertyId");
@@ -159,7 +170,7 @@ const assignConversation = async (req, res) => {
 
     const conversation = await Conversation.findOneAndUpdate(
       matchQuery,
-      { assignedAgentId: agentId, status: "open" },
+      { assignedAgentId: agentId, status: "open", aiHandled: false },
       { new: true }
     )
       .populate("assignedAgentId", "name email avatar")
@@ -184,6 +195,35 @@ const assignConversation = async (req, res) => {
   }
 };
 
+// Assign the conversation to the AI agent: it answers what is pending right now
+// and every message after. Needs Pro and AI credits.
+const assignToAi = async (req, res, tenantId, conversationId) => {
+  const target = await Conversation.findOne({ _id: conversationId, tenantId });
+  if (!target) return notFound(res, "Conversation not found");
+  if (target.status === "closed") return badRequest(res, "Reopen the conversation first");
+  if ((await getEffectivePlan(tenantId)) !== "pro") {
+    return res.status(403).json({ status: "error", code: "AI_REQUIRES_PRO", message: "The AI agent is a Pro feature." });
+  }
+  if ((await aiCredits.getBalance(tenantId)) <= 0) {
+    return res.status(402).json({ status: "error", code: "NO_AI_CREDITS", message: "No AI credits left. Add credits to use the AI agent." });
+  }
+  const conversation = await Conversation.findOneAndUpdate(
+    { _id: conversationId, tenantId },
+    { assignedAgentId: null, status: "open", aiHandled: true },
+    { new: true }
+  )
+    .populate("assignedAgentId", "name email avatar")
+    .populate("visitorId", "visitorId metadata");
+
+  const io = getIO();
+  io?.to(tenantRoom(String(tenantId))).emit("conversation:updated", {
+    conversationId: String(conversation._id), status: "open", aiHandled: true, assignedAgentId: null,
+  });
+  // Answer whatever the visitor is still waiting on; never blocks or fails the request.
+  aiReply.answerPending({ io, conversationId: conversation._id }).catch((e) => console.error("answerPending failed:", e.message));
+  return success(res, { conversation }, "Assigned to the AI agent");
+};
+
 // ─── Close Conversation ───────────────────────────────────────────────────────
 
 const closeConversation = async (req, res) => {
@@ -192,7 +232,7 @@ const closeConversation = async (req, res) => {
 
     const conversation = await Conversation.findOneAndUpdate(
       { _id: req.params.conversationId, tenantId, status: { $ne: "closed" } },
-      { status: "closed", closedAt: new Date() },
+      { status: "closed", closedAt: new Date(), aiHandled: false },
       { new: true }
     );
 
