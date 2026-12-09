@@ -301,6 +301,22 @@
     ".cf-date-sep { align-self: center; font-size: 11px; color: #94a3b8; font-weight: 500;",
     "  background: #e9eef4; border-radius: 20px; padding: 3px 10px; margin: 8px 0; letter-spacing: .02em; }",
 
+    /* ── Reply quote, reactions, upload progress ── */
+    ".cf-quote { border-left: 3px solid rgba(100,116,139,.55) !important; background: rgba(100,116,139,.12) !important; border-radius: 8px !important;",
+    "  padding: 5px 9px !important; margin: 0 0 6px !important; font-size: 12.5px !important; line-height: 1.35 !important; opacity: .92 !important; }",
+    ".cf-quote-who { font-weight: 600 !important; font-size: 11.5px !important; margin-bottom: 1px !important; }",
+    ".cf-quote-text { overflow: hidden !important; display: -webkit-box !important; -webkit-line-clamp: 2 !important; -webkit-box-orient: vertical !important; word-break: break-word !important; }",
+    ".cf-reactions { display: flex !important; flex-wrap: wrap !important; gap: 4px !important; margin: -6px 6px 0 !important; position: relative !important; z-index: 1 !important; }",
+    ".cf-msg.cf-visitor .cf-reactions { justify-content: flex-end !important; }",
+    ".cf-react-chip { background: #fff !important; border: 1px solid #e2e8f0 !important; border-radius: 12px !important; padding: 1px 7px !important; font-size: 13px !important;",
+    "  line-height: 1.5 !important; box-shadow: 0 1px 2px rgba(15,23,42,.08) !important; }",
+    ".cf-react-chip b { font-size: 11px !important; font-weight: 600 !important; color: #64748b !important; margin-left: 3px !important; }",
+    ".cf-msg.cf-uploading .cf-msg-bubble { opacity: .75 !important; }",
+    ".cf-up-bar { height: 4px !important; background: rgba(255,255,255,.35) !important; border-radius: 4px !important; margin-top: 8px !important; overflow: hidden !important; }",
+    ".cf-up-bar > i { display: block !important; height: 100% !important; width: 0; background: #fff !important; border-radius: 4px !important; transition: width .15s linear !important; }",
+    ".cf-msg.cf-failed .cf-msg-bubble { background: #fee2e2 !important; color: #b91c1c !important; }",
+    ".cf-msg.cf-failed .cf-msg-time button { border: none !important; background: none !important; color: #b91c1c !important; font-weight: 600 !important; cursor: pointer !important; padding: 0 !important; margin-left: 6px !important; }",
+
     /* ── System / closed message ── */
     ".cf-msg-system { align-self: center; font-size: 12px; color: #64748b;",
     "  background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 20px;",
@@ -740,48 +756,83 @@
     injectStyles(color, config.settings.fontFamily);
 
     attachBtn.addEventListener("click", function() { fileInput.click(); });
-    fileInput.addEventListener("change", function() {
-      if (!fileInput.files || !fileInput.files[0]) return;
-      if (!state.conversationId || !state.visitorToken) return;
+    var dom; // assigned below; the upload handlers need it (it was previously an undeclared reference, so attachments always threw)
+    // Upload with a real progress bar. An optimistic bubble shows the file immediately; on success
+    // it is swapped for the server message, on failure it turns red with a Retry (no more silent no-ops).
+    function _sendFile(file, bubbleNode) {
+      var node = bubbleNode;
+      var isImg = /^image\//.test(file.type || "");
+      if (!node) {
+        var b = el("div", { class: "cf-msg-bubble" });
+        b.textContent = (isImg ? "📷 " : "📎 ") + (file.name || "file");
+        var bar = el("div", { class: "cf-up-bar" }, [document.createElement("i")]);
+        b.appendChild(bar);
+        var t = el("div", { class: "cf-msg-time" });
+        t.textContent = "Uploading…";
+        node = el("div", { class: "cf-msg cf-visitor cf-uploading", "data-msg-id": "cf_temp_up_" + Date.now() }, [b, t]);
+        var typingEl = qs("#cf-typing", dom.messages);
+        dom.messages.insertBefore(node, typingEl);
+        dom.messages.scrollTop = dom.messages.scrollHeight;
+      } else {
+        node.className = "cf-msg cf-visitor cf-uploading";
+        node.querySelector(".cf-msg-time").textContent = "Uploading…";
+      }
+      var fill = node.querySelector(".cf-up-bar > i");
+      if (fill) fill.style.width = "0";
       var form = new FormData();
       form.append("conversationId", state.conversationId);
-      form.append("file", fileInput.files[0]);
-      var name = fileInput.files[0].name || "";
-      form.append("content", name);
+      form.append("file", file);
+      form.append("content", file.name || "");
       attachBtn.disabled = true;
-      _appendSystemNote(dom, "Uploading: " + name);
-      fetch(API_BASE + "/api/v1/upload", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + state.visitorToken },
-        body: form,
-      })
-      .then(function(r) { return r.json().then(function(j){ return {status:r.status, body:j}; }); })
-      .then(function(res) {
-        attachBtn.disabled = false; fileInput.value = "";
-        if (res.status >= 200 && res.status < 300 && res.body && res.body.status === "success") {
-          var msg = res.body.data && res.body.data.message ? res.body.data.message : null;
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", API_BASE + "/api/v1/upload");
+      xhr.setRequestHeader("Authorization", "Bearer " + state.visitorToken);
+      xhr.upload.onprogress = function(e) {
+        if (e.lengthComputable && fill) fill.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+      };
+      var fail = function(text) {
+        attachBtn.disabled = false;
+        node.className = "cf-msg cf-visitor cf-failed";
+        var tm = node.querySelector(".cf-msg-time");
+        tm.textContent = text + " ";
+        var retry = el("button", { type: "button" });
+        retry.textContent = "Retry";
+        retry.addEventListener("click", function() { _sendFile(file, node); });
+        tm.appendChild(retry);
+      };
+      xhr.onerror = function() { fail("Couldn't send."); };
+      xhr.onload = function() {
+        var body = null;
+        try { body = JSON.parse(xhr.responseText); } catch (e) {}
+        if (xhr.status >= 200 && xhr.status < 300 && body && body.status === "success") {
+          attachBtn.disabled = false;
+          var msg = body.data && body.data.message;
+          if (node.parentNode) node.parentNode.removeChild(node);
           if (msg) {
-            try {
-              renderMessage(dom, msg, true);
-              _appendSystemNote(dom, "Upload success: " + (msg.type || "file"));
-            } catch (e) {
-              console.warn("[ChatFlow] render upload message error", e);
-            }
-          } else {
-            _appendSystemNote(dom, "Upload succeeded");
+            // The socket echo of our own message is skipped for visitors, so render the server copy here.
+            if (!dom.messages.querySelector('[data-msg-id="' + String(msg._id) + '"]')) renderMessage(dom, msg, true);
           }
         } else {
-          var m = (res.body && res.body.message) ? res.body.message : "Upload failed";
-          _appendSystemNote(dom, "Upload error: " + m);
+          fail((body && body.message) || "Upload failed.");
         }
-      })
-      .catch(function(err) {
-        attachBtn.disabled = false; fileInput.value = "";
-        _appendSystemNote(dom, "Upload error: " + (err && err.message ? err.message : "network"));
-      });
+      };
+      xhr.send(form);
+    }
+
+    fileInput.addEventListener("change", function() {
+      var file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (!file) return;
+      if (!state.visitorToken) return;
+      if (!state.conversationId) {
+        // Uploads attach to a conversation; a brand-new visitor must say something first.
+        showNotice(dom, "Send a message first, then attach your file.");
+        return;
+      }
+      _sendFile(file);
     });
 
-    return { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
+    dom = { bubble: bubble, badge: badge, panel: panel, messages: messagesEl,
              input: inputEl, send: sendBtn, notice: noticeEl, loading: loadingEl,
              typing: typingEl, welcome: welcomeEl, statusDot: statusDot, statusText: statusText,
              menuBtn: menuBtn, menuDropdown: menuDropdown,
@@ -792,6 +843,7 @@
              convList: convListEl, reportView: reportView,
              reportTextarea: reportTextarea, reportSubmit: reportSubmitBtn,
              reportCancel: reportCancelBtn, reportStatus: reportStatusEl };
+    return dom;
   }
 
   // ── Time formatter ──────────────────────────────────────────────────────────
@@ -897,11 +949,41 @@
   function _msgClass(msg, isVisitor) {
     return "cf-msg " + (isVisitor ? "cf-visitor" : "cf-agent") + (_isAiMessage(msg) ? " cf-ai" : "");
   }
+  // Quoted reply block (agent replied to a specific message).
+  function _quoteEl(msg) {
+    var r = msg && msg.replyTo;
+    if (!r || !r.messageId) return null;
+    var q = el("div", { class: "cf-quote" });
+    var who = el("div", { class: "cf-quote-who" });
+    who.textContent = r.senderType === "visitor" ? "You" : "Support";
+    var txt = el("div", { class: "cf-quote-text" });
+    txt.textContent = r.content || (r.type === "image" ? "📷 Photo" : r.type === "file" ? "📎 File" : "Message");
+    q.appendChild(who); q.appendChild(txt);
+    return q;
+  }
+
+  // Reaction chips under a bubble, grouped by emoji with a count when > 1.
+  function _reactionsEl(msg) {
+    var rs = (msg && msg.reactions) || [];
+    if (!rs.length) return null;
+    var counts = {}, order = [];
+    rs.forEach(function(r) { if (!r || !r.emoji) return; if (!counts[r.emoji]) { counts[r.emoji] = 0; order.push(r.emoji); } counts[r.emoji]++; });
+    var wrap = el("div", { class: "cf-reactions" });
+    order.forEach(function(e) {
+      var chip = el("span", { class: "cf-react-chip" });
+      chip.textContent = e;
+      if (counts[e] > 1) { var n = document.createElement("b"); n.textContent = String(counts[e]); chip.appendChild(n); }
+      wrap.appendChild(chip);
+    });
+    return wrap;
+  }
+
   function _msgChildren(msg, bubble, timeEl) {
-    if (!_isAiMessage(msg)) return [bubble, timeEl];
+    var reactions = _reactionsEl(msg);
+    if (!_isAiMessage(msg)) return [bubble, reactions, timeEl];
     var label = el("div", { class: "cf-msg-label" });
     label.textContent = "AI assistant";
-    return [label, bubble, timeEl];
+    return [label, bubble, reactions, timeEl];
   }
 
   function renderMessage(dom, msg, scroll) {
@@ -948,6 +1030,8 @@
       } else {
         bubble = el("div", { class: "cf-msg-bubble", html: _escapeHtml(msg.content) });
       }
+      var quote = !msg.deletedAt && _quoteEl(msg);
+      if (quote) bubble.insertBefore(quote, bubble.firstChild);
       var timeEl = el("div", { class: "cf-msg-time" });
       timeEl.textContent = fmtTime(msg.createdAt || Date.now()) + (msg.editedAt && !msg.deletedAt ? " · edited" : "");
 
@@ -984,10 +1068,23 @@
     if (m.deletedAt) {
       bubble.className = "cf-msg-bubble cf-deleted";
       bubble.textContent = "This message was deleted";
+      var oldR = node.querySelector(".cf-reactions"); if (oldR) oldR.remove();
       if (timeEl) timeEl.textContent = (timeEl.textContent || "").replace(/ · edited$/, "");
-    } else {
+      return;
+    }
+    // A reaction also arrives as message:updated — only a real edit (editedAt set) changes the text.
+    if (m.editedAt && !(m.attachments && m.attachments.length)) {
+      var quote = bubble.querySelector(".cf-quote");
       bubble.innerHTML = _escapeHtml(m.content || "");
+      if (quote) bubble.insertBefore(quote, bubble.firstChild);
       if (timeEl && !/ · edited$/.test(timeEl.textContent || "")) timeEl.textContent += " · edited";
+    }
+    if (m.reactions) {
+      var prev = node.querySelector(".cf-reactions");
+      var next = _reactionsEl(m);
+      if (prev && next) node.replaceChild(next, prev);
+      else if (prev) prev.remove();
+      else if (next) node.insertBefore(next, timeEl || null);
     }
   }
 
@@ -1321,7 +1418,7 @@
   // one server-side (visitor.handler.js's visitor:message already supports
   // this — see AUDIT_2026-09-21.md F-16, this was already true, just never
   // reachable from the widget UI before).
-  function startNewChat(dom) {
+  function startNewChat(dom, opts) {
     state.conversationId = null;
     lsDel(LS_CONV_ID);
     lsDel(LS_LAST_MSG_TS);
@@ -1329,7 +1426,7 @@
     showThreadView(dom);
     clearMessages(dom);
     _setClosedBanner(dom, false);
-    setTimeout(function() { dom.input.focus(); }, 50);
+    if (!(opts && opts.quiet)) setTimeout(function() { dom.input.focus(); }, 50);
   }
 
   // End the conversation currently in view (audit F-14).
@@ -1388,7 +1485,9 @@
   }
 
   // ── Fetch conversation history via REST ─────────────────────────────────────
-  function fetchHistory(dom, conversationId) {
+  // opts.fromBoot: the conversation id came from a previous page load — if it has since been
+  // closed, start a fresh chat instead of dropping the visitor into a dead thread (it stays under "Past chats").
+  function fetchHistory(dom, conversationId, opts) {
     showLoading(dom, true);
     // Always fetch full history on page load — never use since= here.
     // Reset lastMsgTs in memory so any _syncMessages calls that fire
@@ -1401,6 +1500,12 @@
       .then(function(r) { return r.json(); })
       .then(function(data) {
         showLoading(dom, false);
+        if (state.conversationId !== conversationId) return; // visitor switched threads while this loaded
+        var convInfo = data.status === "success" && data.data && data.data.conversation;
+        if (convInfo && convInfo.status === "closed" && opts && opts.fromBoot) {
+          startNewChat(dom, { quiet: true });
+          return;
+        }
         if (data.status === "success" && data.data.messages) {
           var msgs = data.data.messages;
           // clearMessages() before rendering — this endpoint is now called
@@ -1415,11 +1520,13 @@
             state.lastMsgTs = last.createdAt;
           }
           dom.messages.scrollTop = dom.messages.scrollHeight;
+          // Reflect the real status (a reload used to leave a closed thread looking live).
+          if (convInfo) _setClosedBanner(dom, convInfo.status === "closed");
         }
       })
       .catch(function() {
         showLoading(dom, false);
-        showNotice(dom, "Couldn't load messages.", function() { fetchHistory(dom, conversationId); });
+        showNotice(dom, "Couldn't load messages.", function() { fetchHistory(dom, conversationId, opts); });
       });
   }
 
@@ -2059,7 +2166,7 @@
 
             // 5. If returning visitor with existing conversation, load history
             if (state.conversationId) {
-              fetchHistory(dom, state.conversationId);
+              fetchHistory(dom, state.conversationId, { fromBoot: true });
             } else {
               showLoading(dom, false);
             }

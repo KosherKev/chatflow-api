@@ -264,6 +264,8 @@ const getConversationMessages = async (req, res) => {
     await Conversation.findByIdAndUpdate(conversationId, { unreadByVisitor: 0 });
 
     return success(res, {
+      // Lets the widget restore the closed/open state of the thread after a reload.
+      conversation: { id: String(conversation._id), status: conversation.status },
       messages,
       pagination: {
         page:       pageNum,
