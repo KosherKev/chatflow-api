@@ -247,6 +247,37 @@ test("nothing relevant in the knowledge base → the fallback message, free, mod
   assert.equal((await aiMessages(w)).length, 1, "no second fallback");
 });
 
+test("a bare greeting gets a greeting back: free, no model call, once; a greeting plus a question is answered normally", async () => {
+  const w = await world({ balance: 2 });
+  const { isGreeting } = orchestrator();
+  for (const t of ["hello", "Hi!", "hey there", "Good morning, how are you?", "HELLO 👋"]) assert.equal(isGreeting(t), true, t);
+  for (const t of ["hello, what are your hours?", "hi do you ship", "thanks", "how are you shipping to Accra", ""]) assert.equal(isGreeting(t), false, t);
+
+  const first = await ask(w, "hello");
+  assert.deepEqual(first.r, { handled: true, kind: "greeting" });
+  const [m] = await aiMessages(w);
+  assert.equal(m.aiKind, "greeting");
+  assert.equal(m.content, "Hi there! How can I help you today?");
+  assert.equal(await balance(w), 2, "greetings cost nothing");
+  assert.equal(fakeAi.calls.length, 0);
+
+  const again = await ask(w, "hi");
+  assert.equal(again.r.handled, false);
+  assert.equal((await aiMessages(w)).length, 1, "no second greeting");
+
+  const q = await ask(w, "Do you ship to Accra and is delivery free?");
+  assert.deepEqual(q.r, { handled: true, kind: "answer" }, "real questions still get answered after a greeting");
+});
+
+test("greeting uses the property's welcome message when it has one enabled", async () => {
+  const w = await world();
+  await M.Property().findByIdAndUpdate(w.property._id, { "settings.autoResponse.enabled": true, "settings.autoResponse.message": "Welcome to Osu Shop!" });
+  w.property = await M.Property().findById(w.property._id);
+  const { r } = await ask(w, "hey");
+  assert.equal(r.kind, "greeting");
+  assert.equal((await aiMessages(w))[0].content, "Welcome to Osu Shop!");
+});
+
 test("no knowledge base at all → the fallback", async () => {
   const w = await world({ knowledge: false });
   const { r } = await ask(w, "How long does shipping take?");

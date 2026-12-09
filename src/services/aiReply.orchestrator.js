@@ -40,6 +40,17 @@ const cfg = () => ({
 const HUMAN_REQUEST = /\b(real|live|actual)\s+(person|human|agent|someone)\b|\b(speak|talk|chat|connect|transfer|escalate)\b[^.?!]{0,40}\b(person|human|agent|representative|manager|staff|someone|owner)\b|\b(human|person|agent|representative)\s+(please|now)\b|\bcustomer (service|care|support) (agent|rep)/i;
 const wantsHuman = (text) => HUMAN_REQUEST.test(String(text || ""));
 
+// A message that is only a greeting ("hello", "hey there", "good morning, how are you?") has no topic to search for,
+// so retrieval would find nothing and the visitor would get the "I couldn't find that" fallback. Greet back instead:
+// deterministic, no model call, no credit. Any extra word ("hello, what are your hours") makes it a real question.
+const GREETING_HEAD = new Set(["hi", "hii", "hiya", "hello", "hullo", "hey", "heya", "hallo", "hola", "howdy", "yo", "greetings", "akwaaba", "morning", "afternoon", "evening", "day"]);
+const GREETING_FILLER = new Set(["good", "there", "team", "all", "everyone", "again", "how", "are", "you", "u", "doing", "today", "is", "it", "going", "whats", "what", "s", "up", "sup", "dear", "sir", "madam", "madame"]);
+const isGreeting = (text) => {
+  const words = String(text || "").toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
+  return words.length > 0 && words.length <= 7 && words.some((w) => GREETING_HEAD.has(w)) && words.every((w) => GREETING_HEAD.has(w) || GREETING_FILLER.has(w));
+};
+const DEFAULT_GREETING = "Hi there! How can I help you today?";
+
 const agentOnline = (tenantId) => Agent.exists({ tenantId, isOnline: true, status: "active" });
 
 const postAiMessage = async ({ io, convo, tenantId, content, kind, usage = null }) => {
@@ -161,7 +172,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     if (!c.enabled) return { handled: false, reason: "disabled" };
     if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
     // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
-    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
+    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.autoResponse settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
     if (!fresh?.isActive || !fresh.settings?.aiAutoReply?.enabled) return { handled: false, reason: "property_off" };
     if ((await getEffectivePlan(tenantId)) !== "pro") return { handled: false, reason: "not_pro" };
 
@@ -201,6 +212,15 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
     if (answers >= c.maxReplies) return { handled: false, reason: "cap" };
     if (aiMsgs[0] && now.getTime() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+
+    // ── greeting (free): a bare "hello" gets a hello back, once per conversation ──
+    if (isGreeting(content)) {
+      if (aiMsgs.some((m) => m.aiKind === "greeting")) return { handled: false, reason: "greeting_already_sent" };
+      const ar = fresh.settings.autoResponse;
+      const text = (fresh.settings.autoResponse?.enabled && ar.message) || DEFAULT_GREETING;
+      await postAiMessage({ io, convo, tenantId, content: text, kind: "greeting" });
+      return { handled: true, kind: "greeting" };
+    }
 
     // ── retrieval (free) ────────────────────────────────────────────────────
     const recent = await Message.find({ conversationId: convo._id }).sort({ createdAt: -1 }).limit(8).select("senderType content isAi").lean();
@@ -266,4 +286,4 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
   }
 };
 
-module.exports = { maybeReply };
+module.exports = { maybeReply, isGreeting };
