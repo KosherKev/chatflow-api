@@ -46,6 +46,25 @@ const messageSchema = new mongoose.Schema(
     // stays so the thread keeps its shape; content and attachments are cleared).
     editedAt:  { type: Date, default: null },
     deletedAt: { type: Date, default: null },
+    // Client-generated id of a send attempt. A retry of the same attempt carries
+    // the same id, so the server returns the first message instead of a duplicate.
+    clientId: { type: String, default: null, maxlength: 64 },
+    // Snapshot of the message this one replies to (kept even if the original is
+    // later edited or deleted, like a quoted reply in any chat app).
+    replyTo: {
+      messageId:  { type: mongoose.Schema.Types.ObjectId, default: null },
+      senderType: { type: String, default: null },
+      type:       { type: String, default: null },
+      content:    { type: String, default: null, maxlength: 200 },
+    },
+    // One reaction per agent per message. agentId is "system" for the tenant owner.
+    reactions: [
+      {
+        _id: false,
+        emoji:   { type: String, required: true },
+        agentId: { type: String, required: true },
+      },
+    ],
     isRead:  { type: Boolean, default: false },
     readAt:  { type: Date, default: null },
     // AI auto-reply messages are stored as senderType "agent" (every client already
@@ -65,6 +84,11 @@ const messageSchema = new mongoose.Schema(
 );
 
 messageSchema.index({ conversationId: 1, createdAt: 1 });
+// Idempotent sends: one message per (conversation, sender, clientId).
+messageSchema.index(
+  { conversationId: 1, senderId: 1, clientId: 1 },
+  { unique: true, partialFilterExpression: { clientId: { $type: "string" } } }
+);
 
 const Message = mongoose.model("Message", messageSchema);
 module.exports = Message;
