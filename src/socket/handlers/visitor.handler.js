@@ -10,6 +10,7 @@ const fcmService = require("../../services/fcm.service");
 const notificationBadge = require("../../services/notificationBadge.service");
 const { isWithinOperatingHours } = require("../../utils/operatingHours");
 const aiReply = require("../../services/aiReply.orchestrator");
+const { visitorLabel } = require("../../utils/visitorLabel");
 const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
 const flood = require("../../services/floodControl.service");
 
@@ -199,7 +200,7 @@ const visitorHandler = (io, socket) => {
           }).select("fcmTokens").lean();
 
           if (assignedAgent?.fcmTokens?.length > 0) {
-            const visitorName = visitor.metadata?.name || "Visitor";
+            const visitorName = visitorLabel(visitor);
             const latestToken = assignedAgent.fcmTokens[assignedAgent.fcmTokens.length - 1].token;
             const badgeCount = await notificationBadge.getBadgeCount(property.tenantId);
             fcmService.sendNewMessagePush(

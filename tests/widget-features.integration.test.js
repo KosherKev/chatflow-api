@@ -289,6 +289,53 @@ test("F-20: invalid email, non-string and oversize metadata are dropped/clamped"
   assert.ok(!md.phone, "non-string phone must not be stored");
 });
 
+// ─── identity update + inbox label ──────────────────────────────────────────
+
+test("identity: a token-holding visitor named \"Visitor\" gets the real name/email; a later anonymous load keeps them; the placeholder is never stored", async () => {
+  const { widgetId, visitorIdStr, visitorToken } = await setupTenantPropertyVisitor();
+  const Visitor = require("../src/models/Visitor");
+  await Visitor.updateOne({ visitorId: visitorIdStr }, { $set: { "metadata.name": "Visitor" } }); // legacy row
+  const auth = { Authorization: `Bearer ${visitorToken}` };
+
+  // placeholder name from an embed: ignored, email still stored
+  let res = await request(app).post("/api/v1/widget/visitor").set(auth).send({ widgetId, metadata: { name: "Visitor", email: "ama@example.test" } });
+  assert.equal(res.body.data.visitor.visitorId, visitorIdStr, "same visitor, not a new one");
+  assert.equal(res.body.data.visitor.metadata.email, "ama@example.test");
+  assert.notEqual((await Visitor.findOne({ visitorId: visitorIdStr })).metadata.name, "Ama Mensah");
+
+  res = await request(app).post("/api/v1/widget/visitor").set(auth).send({ widgetId, metadata: { name: "Ama Mensah", email: "ama@example.test" } });
+  assert.equal(res.body.data.visitor.visitorId, visitorIdStr);
+  assert.equal(res.body.data.visitor.metadata.name, "Ama Mensah");
+
+  // anonymous load afterwards: nothing is blanked or downgraded
+  res = await request(app).post("/api/v1/widget/visitor").set(auth).send({ widgetId });
+  assert.equal(res.body.data.visitor.metadata.name, "Ama Mensah");
+  assert.equal(res.body.data.visitor.metadata.email, "ama@example.test");
+  res = await request(app).post("/api/v1/widget/visitor").set(auth).send({ widgetId, metadata: { name: "Visitor" } });
+  assert.equal(res.body.data.visitor.metadata.name, "Ama Mensah", "the placeholder never overwrites a real name");
+});
+
+test("identity: another visitor's id without a valid token cannot change that visitor", async () => {
+  const { widgetId, visitorIdStr } = await setupTenantPropertyVisitor();
+  const Visitor = require("../src/models/Visitor");
+  await Visitor.updateOne({ visitorId: visitorIdStr }, { $set: { "metadata.name": "Real Person" } });
+  const res = await request(app).post("/api/v1/widget/visitor").send({ widgetId, visitorId: visitorIdStr, metadata: { name: "Mallory", email: "m@example.test" } });
+  assert.notEqual(res.body.data.visitor.visitorId, visitorIdStr, "no token: a brand-new visitor, not the victim");
+  const v = await Visitor.findOne({ visitorId: visitorIdStr });
+  assert.equal(v.metadata.name, "Real Person");
+  assert.ok(!v.metadata.email);
+});
+
+test("inbox label: name, then email, then phone, else Anonymous visitor + short id; never the bare word Visitor", () => {
+  const { visitorLabel } = require("../src/utils/visitorLabel");
+  assert.equal(visitorLabel({ visitorId: "v_abc12345", metadata: { name: "Ama Mensah", email: "a@x.test" } }), "Ama Mensah");
+  assert.equal(visitorLabel({ visitorId: "v_abc12345", metadata: { name: "Visitor", email: "a@x.test" } }), "a@x.test");
+  assert.equal(visitorLabel({ visitorId: "v_abc12345", metadata: { name: " visitor ", phone: "0244000000" } }), "0244000000");
+  assert.equal(visitorLabel({ visitorId: "v_abc12345", metadata: { name: "Visitor" } }), "Anonymous visitor 2345");
+  assert.equal(visitorLabel({ visitorId: "v_abc12345", metadata: {} }), "Anonymous visitor 2345");
+  assert.equal(visitorLabel(null), "Anonymous visitor");
+});
+
 test("widget history: the messages endpoint reports the conversation status, so a reload can restore closed state", async () => {
   const { tenantId, propertyId, visitorIdStr, visitorToken } = await setupTenantPropertyVisitor();
   const Visitor = require("../src/models/Visitor");

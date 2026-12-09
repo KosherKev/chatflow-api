@@ -74,11 +74,13 @@ const initWidget = async (req, res) => {
 
 // Visitor-supplied identity (audit F-20) goes straight into the Visitor
 // document, so accept only short plain strings and a plausible email.
+const { isPlaceholderName } = require("../utils/visitorLabel");
 const sanitizeVisitorMetadata = (m) => {
   const out = {};
   if (!m || typeof m !== "object") return out;
   const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
-  const name = str(m.name, 100);
+  let name = str(m.name, 100);
+  if (isPlaceholderName(name)) name = null; // an embed's "Visitor" placeholder is never stored as a real name
   const email = str(m.email, 254);
   const phone = str(m.phone, 32);
   if (name) out.name = name;
