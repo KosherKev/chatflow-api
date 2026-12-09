@@ -52,7 +52,8 @@ const isGreeting = (text) => {
   const words = String(text || "").toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
   return words.length > 0 && words.length <= 7 && words.some((w) => GREETING_HEAD.has(w)) && words.every((w) => GREETING_HEAD.has(w) || GREETING_FILLER.has(w));
 };
-const DEFAULT_GREETING = "Hi there! How can I help you today?";
+// Deliberately NOT the property's offline welcome ("an agent will be with you shortly"): the AI is the one replying.
+const greetingFor = (name) => (name ? `Hi there! Welcome to ${String(name).slice(0, 80)}. How can I help you today?` : "Hi there! How can I help you today?");
 
 const agentOnline = (tenantId) => Agent.exists({ tenantId, isOnline: true, status: "active" });
 
@@ -233,7 +234,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     if (!c.enabled) return { handled: false, reason: "disabled" };
     if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
     // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
-    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.autoResponse settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
+    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
     const convoPre = await Conversation.findById(conversationId).select("aiHandled").lean();
     if (!fresh?.isActive || (!fresh.settings?.aiAutoReply?.enabled && !convoPre?.aiHandled)) return { handled: false, reason: "property_off" };
     if ((await getEffectivePlan(tenantId)) !== "pro") return { handled: false, reason: "not_pro" };
@@ -281,9 +282,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     // ── greeting (free): a bare "hello" gets a hello back, once per conversation ──
     if (isGreeting(content)) {
       if (aiMsgs.some((m) => m.aiKind === "greeting")) return { handled: false, reason: "greeting_already_sent" };
-      const ar = fresh.settings.autoResponse;
-      const text = (fresh.settings.autoResponse?.enabled && ar.message) || DEFAULT_GREETING;
-      await postAiMessage({ io, convo, tenantId, content: text, kind: "greeting" });
+      await postAiMessage({ io, convo, tenantId, content: greetingFor(fresh.name), kind: "greeting" });
       return { handled: true, kind: "greeting" };
     }
 
