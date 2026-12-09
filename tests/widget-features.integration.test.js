@@ -288,3 +288,25 @@ test("F-20: invalid email, non-string and oversize metadata are dropped/clamped"
   assert.ok(!md.email, "invalid email must not be stored");
   assert.ok(!md.phone, "non-string phone must not be stored");
 });
+
+test("widget history: the messages endpoint reports the conversation status, so a reload can restore closed state", async () => {
+  const { tenantId, propertyId, visitorIdStr, visitorToken } = await setupTenantPropertyVisitor();
+  const Visitor = require("../src/models/Visitor");
+  const Conversation = require("../src/models/Conversation");
+  const Message = require("../src/models/Message");
+  const visitor = await Visitor.findOne({ visitorId: visitorIdStr });
+  const convo = await Conversation.create({ visitorId: visitor._id, propertyId, tenantId, status: "closed", subject: "done" });
+  await Message.create({
+    conversationId: convo._id, tenantId, senderId: "system", senderType: "agent", type: "text", content: "hi",
+    reactions: [{ emoji: "👍", agentId: "system" }],
+    replyTo: { messageId: convo._id, senderType: "visitor", type: "text", content: "quoted" },
+  });
+  const token = await setupTokenFor(visitor, propertyId, visitorToken);
+  const res = await request(app).get(`/api/v1/widget/conversations/${convo._id}/messages`).set("Authorization", `Bearer ${token}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.conversation.status, "closed");
+  assert.equal(res.body.data.conversation.id, String(convo._id));
+  // the widget renders these two, so the endpoint must keep returning them
+  assert.equal(res.body.data.messages[0].reactions[0].emoji, "👍");
+  assert.equal(res.body.data.messages[0].replyTo.content, "quoted");
+});
