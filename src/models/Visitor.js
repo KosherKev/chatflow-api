@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { visitorLabel } = require("../utils/visitorLabel");
 
 const visitorSchema = new mongoose.Schema(
   {
@@ -41,8 +42,14 @@ const visitorSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    toJSON: { virtuals: true },
+    toObject: { virtuals: true },
+    id: false,
   }
 );
+
+// Inbox label (name, then email, then phone, else "Anonymous visitor <id>"). Needs visitorId + metadata selected.
+visitorSchema.virtual("displayName").get(function () { return visitorLabel(this); });
 
 // unique:true on visitorId already creates an index — only add compound index
 visitorSchema.index({ tenantId: 1, propertyId: 1 });
