@@ -1,0 +1,5 @@
+# ChatFlow API: nothing here should be indexed. The widget script stays fetchable
+# so search engines can render the customer pages that embed it.
+User-agent: *
+Allow: /widget/chatflow.js
+Disallow: /

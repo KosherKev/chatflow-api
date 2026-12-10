@@ -72,6 +72,11 @@ app.use("/widget", (req, res, next) => {
   next();
 }, express.static("public/widget"));
 
+// Crawler rules
+app.get("/robots.txt", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "robots.txt"));
+});
+
 // Accept-invite page
 app.get("/accept-invite", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "accept-invite.html"));
