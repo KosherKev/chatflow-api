@@ -1,3 +1,4 @@
+const { normalizeAllowedEntry, MAX_ALLOWED_DOMAINS } = require("../utils/visitorSecurity");
 const { validationResult } = require("express-validator");
 const Property = require("../models/Property");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
@@ -32,6 +33,7 @@ const listProperties = async (req, res) => {
         color:                    p.settings?.color ?? "#6366f1",
         position:                 p.settings?.position ?? "bottom-right",
         domainRestrictionEnabled: p.settings?.domainRestrictionEnabled ?? false,
+        allowedDomains:           p.settings?.allowedDomains ?? [],
         offlineMessage:           p.settings?.offlineMessage ?? "",
         showBranding:             p.settings?.showBranding ?? true,
         logoUrl:                  p.settings?.logoUrl ?? null,
@@ -199,6 +201,18 @@ const updateProperty = async (req, res) => {
           }
           property.settings.helply.enabled = !!h.enabled;
         }
+      }
+
+      // Extra allowed domains (Pro). Clearing the list is always allowed.
+      if (settings.allowedDomains !== undefined) {
+        const list = settings.allowedDomains;
+        if (!Array.isArray(list)) return badRequest(res, "allowedDomains must be a list");
+        if (list.length > MAX_ALLOWED_DOMAINS) return badRequest(res, `You can allow up to ${MAX_ALLOWED_DOMAINS} domains`);
+        const cleaned = list.map(normalizeAllowedEntry);
+        const bad = list.filter((_, i) => !cleaned[i]);
+        if (bad.length) return badRequest(res, `Not a valid domain or wildcard: ${bad.map((b) => String(b).slice(0, 80)).join(", ")}`);
+        if (cleaned.length && plan !== "pro") return forbidden(res, "Domain restriction requires a Pro plan.");
+        property.settings.allowedDomains = [...new Set(cleaned)];
       }
 
       // Pro-only settings

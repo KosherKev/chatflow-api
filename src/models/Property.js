@@ -46,6 +46,9 @@ const propertySchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
+      // Pro only: more sites the restriction allows, besides `domain`. Plain hosts or wildcard
+      // patterns (validated and normalised by utils/visitorSecurity).
+      allowedDomains: { type: [String], default: [] },
       // Pro only: operating hours
       operatingHours: {
         enabled: { type: Boolean, default: false },

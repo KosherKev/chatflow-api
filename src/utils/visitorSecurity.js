@@ -61,21 +61,67 @@ const hostOf = (value) => {
   }
 };
 
-/**
- * Is a request from `origin`/`referer` allowed to use this property's widget?
- * Compares parsed HOSTNAMES: the allowed host itself or a subdomain of it. (The
- * previous substring check let "shop.example.test.evil.test" and
- * "evil.test/?u=shop.example.test" through.) A browser always sends Origin or
- * Referer on a cross-origin request; a request with neither is refused when a
- * restriction is on. This stops other SITES embedding the widget; it cannot stop
- * a non-browser client that forges the header.
- */
-const hostAllowed = (allowedDomain, { origin, referer } = {}) => {
-  const allowed = hostOf(allowedDomain);
-  const from = hostOf(origin) || hostOf(referer);
-  if (!allowed || !from) return false;
-  return from === allowed || from.endsWith(`.${allowed}`);
+// An allowed-domain entry is either a plain host ("example.com": that host and its subdomains)
+// or a wildcard pattern: "*.example.com" (subdomains only, not example.com itself) or a partial
+// label such as "myapp-*.vercel.app" (matches within that one label, e.g. preview deployments).
+const MAX_ALLOWED_DOMAINS = 20;
+// Suffixes anyone can register names under: "*.<these>" would allow strangers' sites.
+const SHARED_SUFFIXES = new Set([
+  "vercel.app", "netlify.app", "onrender.com", "github.io", "gitlab.io", "pages.dev", "workers.dev", "web.app",
+  "firebaseapp.com", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "appspot.com", "run.app", "fly.dev", "railway.app",
+  "co.uk", "org.uk", "ac.uk", "com.gh", "org.gh", "edu.gh", "gov.gh", "com.ng", "co.za", "co.ke", "com.au",
+]);
+const LABEL = /^[a-z0-9_*](?:[a-z0-9_*-]*[a-z0-9_*])?$|^[a-z0-9]+$/;
+
+/** Normalise one entry (scheme, path and port removed; lower-cased). Returns null when it isn't a safe domain or pattern. */
+const normalizeAllowedEntry = (value) => {
+  if (typeof value !== "string") return null;
+  const s = value.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[\/?#]/)[0].replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!s || s.length > 253) return null;
+  if (!s.includes("*")) {
+    const host = hostOf(s);
+    return host && !s.includes("@") && !/\s/.test(s) ? host : null;
+  }
+  const labels = s.split(".");
+  if (labels.length < 3 || !labels.every((l) => LABEL.test(l))) return null;
+  const [first, ...rest] = labels;
+  if (!first.includes("*") || rest.some((l) => l.includes("*"))) return null; // "*" only in the left-most label
+  const suffix = rest.join(".");
+  if (first === "*") return SHARED_SUFFIXES.has(suffix) ? null : s;
+  // partial label: needs enough fixed text to identify your own project
+  if (first.replace(/[*-]/g, "").length < 3) return null;
+  return s;
 };
+
+const matchesEntry = (entry, from) => {
+  const allowed = normalizeAllowedEntry(entry);
+  if (!allowed) return false;
+  if (!allowed.includes("*")) return from === allowed || from.endsWith(`.${allowed}`);
+  const [first, ...rest] = allowed.split(".");
+  const suffix = `.${rest.join(".")}`;
+  if (!from.endsWith(suffix)) return false;
+  const head = from.slice(0, -suffix.length);
+  if (first === "*") return head.length > 0; // any depth of subdomain
+  const re = new RegExp(`^${first.split("*").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[a-z0-9_-]*")}$`);
+  return re.test(head);
+};
+
+/**
+ * Is a request from `origin`/`referer` allowed by one entry, or any of a list?
+ * Compares parsed HOSTNAMES. (The previous substring check let
+ * "shop.example.test.evil.test" and "evil.test/?u=shop.example.test" through.)
+ * A browser always sends Origin or Referer on a cross-origin request; a request
+ * with neither is refused when a restriction is on. This stops other SITES
+ * embedding the widget; it cannot stop a non-browser client that forges the header.
+ */
+const hostAllowed = (allowed, { origin, referer } = {}) => {
+  const from = hostOf(origin) || hostOf(referer);
+  if (!from) return false;
+  return [].concat(allowed).some((entry) => matchesEntry(entry, from));
+};
+
+/** The property's website plus any extra allowed domains. */
+const allowedEntries = (property) => [property?.domain, ...(property?.settings?.allowedDomains || [])].filter(Boolean);
 
 /**
  * Resolve whether the property's domain restriction (a Pro feature) applies and,
@@ -83,9 +129,10 @@ const hostAllowed = (allowedDomain, { origin, referer } = {}) => {
  * with Pro, like every other Pro feature (PAYMENTS_PLAN §7).
  */
 const originPermitted = async (property, { origin, referer } = {}) => {
-  if (!property?.settings?.domainRestrictionEnabled || !property.domain) return true;
+  const allowed = allowedEntries(property);
+  if (!property?.settings?.domainRestrictionEnabled || !allowed.length) return true;
   if ((await getEffectivePlan(property.tenantId)) !== "pro") return true;
-  return hostAllowed(property.domain, { origin, referer });
+  return hostAllowed(allowed, { origin, referer });
 };
 
 // ─── abuse: unbounded visitor creation ───────────────────────────────────────
@@ -106,4 +153,4 @@ const allowNewVisitor = async (req, res) => {
   return passed;
 };
 
-module.exports = { isObjectIdString, isWidgetId, cleanString, cleanPageUrl, readResumeProof, hostAllowed, originPermitted, allowNewVisitor, hostOf };
+module.exports = { isObjectIdString, isWidgetId, cleanString, cleanPageUrl, readResumeProof, hostAllowed, originPermitted, allowNewVisitor, hostOf, normalizeAllowedEntry, MAX_ALLOWED_DOMAINS };

@@ -336,6 +336,30 @@ test("inbox label: name, then email, then phone, else Anonymous visitor + short 
   assert.equal(visitorLabel(null), "Anonymous visitor");
 });
 
+test("domain restriction: the saved list is validated, normalised, and enforced on the widget", async () => {
+  const { tenantToken, tenantId, propertyId, widgetId } = await setupTenantPropertyVisitor();
+  const auth = { Authorization: `Bearer ${tenantToken}` };
+  const save = (settings) => request(app).put(`/api/v1/properties/${propertyId}`).set(auth).send({ settings });
+
+  assert.equal((await save({ allowedDomains: ["shop.example.test"] })).status, 403, "Pro only");
+  await require("../src/models/Tenant").findByIdAndUpdate(tenantId, { plan: "pro", planExpiresAt: new Date(Date.now() + 86400000) });
+
+  const bad = await save({ allowedDomains: ["ok.example.test", "*.vercel.app"] });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.message, /\*\.vercel\.app/);
+
+  const ok = await save({ domainRestrictionEnabled: true, allowedDomains: ["https://Shop.Example.test/x", "*.preview.example.test"] });
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual(ok.body.data.property.settings.allowedDomains, ["shop.example.test", "*.preview.example.test"]);
+  const list = await request(app).get("/api/v1/properties").set(auth);
+  assert.equal(list.body.data.properties.find((p) => p._id === propertyId).settings.allowedDomains.length, 2);
+
+  const visit = (origin) => request(app).post("/api/v1/widget/visitor").set("Origin", origin).send({ widgetId });
+  assert.equal((await visit("https://shop.example.test")).status, 200);
+  assert.equal((await visit("https://a.preview.example.test")).status, 200);
+  assert.equal((await visit("https://evil.test")).status, 401);
+});
+
 test("widget history: the messages endpoint reports the conversation status, so a reload can restore closed state", async () => {
   const { tenantId, propertyId, visitorIdStr, visitorToken } = await setupTenantPropertyVisitor();
   const Visitor = require("../src/models/Visitor");
