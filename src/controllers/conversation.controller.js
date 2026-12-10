@@ -130,7 +130,14 @@ const getConversation = async (req, res) => {
 
     if (!conversation) return notFound(res, "Conversation not found");
 
-    return success(res, { conversation });
+    // Same preview shape as the list: the app swaps this record into its inbox row.
+    const last = await Message.findOne({ conversationId: conversation._id })
+      .sort({ createdAt: -1 })
+      .select("content senderType createdAt");
+    const obj = conversation.toObject();
+    obj.lastMessage = last ? { content: last.content, senderType: last.senderType, createdAt: last.createdAt } : null;
+
+    return success(res, { conversation: obj });
   } catch (err) {
     console.error("getConversation error:", err);
     return error(res);

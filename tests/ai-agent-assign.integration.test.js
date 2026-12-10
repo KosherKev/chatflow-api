@@ -205,3 +205,13 @@ test("a human taking the chat (assign or reply) ends AI-agent mode", async () =>
   assert.equal(sent.status, 201);
   assert.equal((await M.Conversation().findById(w.convo._id)).aiHandled, false);
 });
+
+test("GET one conversation includes the last-message preview, so refreshing an inbox row doesn't blank it", async () => {
+  const w = await world();
+  await w.say("first");
+  await w.say("latest words");
+  const res = await request(app).get(`/api/v1/conversations/${w.convo._id}`).set("Authorization", `Bearer ${w.token}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.conversation.lastMessage.content, "latest words");
+  assert.equal(res.body.data.conversation.lastMessage.senderType, "visitor");
+});
