@@ -60,7 +60,9 @@ const call = async (link, method, path, body, timeoutMs) => {
       redirect: "error",
     });
     const json = await res.json().catch(() => null);
-    return { ok: res.ok, status: res.status, code: json?.code || json?.error || null, data: json };
+    // Helply errors are { error: { code, message } }; `code` is always a string or null.
+    const code = [json?.error?.code, json?.code, json?.error].find((v) => typeof v === "string") || null;
+    return { ok: res.ok, status: res.status, code, data: json };
   } catch (err) {
     return { ok: false, status: 0, code: "unreachable", error: err.name === "TimeoutError" ? "timeout" : "network" };
   }
@@ -86,24 +88,44 @@ const publicSettings = (property) => {
   return { enabled: !!h.enabled, baseUrl: h.baseUrl || null, hasKey: !!h.relayKeyPrefix, keyPrefix: h.relayKeyPrefix || null };
 };
 
-/**
- * Keep Helply's transcript in step with the inbox (guide §5). Fire and forget; a failed
- * event never affects ChatFlow. Skips quietly when the conversation's property does not use Helply.
- */
-const notifyEvent = (conversationId, type, text) => {
-  (async () => {
-    const convo = await Conversation.findById(conversationId).select("propertyId").lean();
-    if (!convo) return;
-    const property = await Property.findById(convo.propertyId).select("settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc");
-    const link = linkFor(property);
-    if (!link) return;
-    const r = await sendEvent(link, { externalConversationId: String(conversationId), type, ...(text ? { text: String(text).slice(0, 2000) } : {}) });
-    // 404 = the visitor never went through the relay for this conversation; expected, not an error.
-    if (!r.ok && r.status !== 404) console.warn(`helply event ${type} failed: ${r.status || r.error}`);
-  })().catch((e) => console.warn("helply event error:", e.message));
+const deliverEvent = async (conversationId, type, text) => {
+  const convo = await Conversation.findById(conversationId).select("propertyId").lean();
+  if (!convo) return;
+  const property = await Property.findById(convo.propertyId).select("settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc");
+  const link = linkFor(property);
+  if (!link) return;
+  const r = await sendEvent(link, { externalConversationId: String(conversationId), type, ...(text ? { text: String(text).slice(0, 2000) } : {}) });
+  // 404 = the visitor never went through the relay for this conversation; expected, not an error.
+  if (!r.ok && r.status !== 404) console.warn(`helply event ${type} failed: ${r.status || r.error}${r.code ? ` ${r.code}` : ""}`);
 };
 
+// Events of one conversation are sent one after another: Helply applies them as they arrive,
+// so e.g. an agent_message overtaking conversation_closed would leave the chat in the wrong state.
+const eventQueues = new Map();
+
+/**
+ * Keep Helply in step with the inbox (guide §5). Fire and forget: returns at once, a failed
+ * event never affects ChatFlow and is not retried. Skips quietly when the conversation's
+ * property does not use Helply. Call it only for what a person did in ChatFlow, never for
+ * messages that came from Helply (that would echo them back).
+ */
+const notifyEvent = (conversationId, type, text) => {
+  const key = String(conversationId);
+  const next = (eventQueues.get(key) || Promise.resolve())
+    .then(() => deliverEvent(key, type, text))
+    .catch((e) => console.warn("helply event error:", e.message))
+    .finally(() => { if (eventQueues.get(key) === next) eventQueues.delete(key); });
+  eventQueues.set(key, next);
+};
+
+/**
+ * A person sent a message. `before` is the conversation as it was just before the update that
+ * recorded this reply; taken from that atomic update, only one of two racing replies reports
+ * the takeover.
+ */
+const isTakeover = (before) => !!before && (before.status === "pending" || !!before.aiHandled);
+
 module.exports = {
-  encrypt, decrypt, normalizeBaseUrl, getConfig, relayMessage, sendEvent, linkFor, publicSettings, notifyEvent,
+  encrypt, decrypt, normalizeBaseUrl, getConfig, relayMessage, sendEvent, linkFor, publicSettings, notifyEvent, isTakeover,
   GENERIC_FALLBACK,
 };
