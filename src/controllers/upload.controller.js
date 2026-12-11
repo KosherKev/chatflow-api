@@ -3,6 +3,7 @@ const { uploadToCloudinary, deleteFromCloudinary } = require("../services/cloudi
 const Message = require("../models/Message");
 const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
+const helply = require("../services/helply.service");
 const { success, created, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { getIO } = require("../socket");
 const { conversationRoom, tenantRoom } = require("../socket/rooms");
@@ -107,11 +108,15 @@ const uploadAttachment = async (req, res) => {
       });
     } else {
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
+      updates.$set = { aiHandled: false }; // a human replied: they have the chat now
       if (conversation.status === "pending") {
-        updates.$set = { status: "open" };
+        updates.$set.status = "open";
         if (req.agent?._id) updates.$set.assignedAgentId = req.agent._id;
       }
-      await Conversation.findByIdAndUpdate(conversationId, updates);
+      const before = await Conversation.findByIdAndUpdate(conversationId, updates); // returns the old state
+      if (helply.isTakeover(before)) helply.notifyEvent(conversationId, "agent_joined");
+      // The file itself is not sent to Helply; its transcript needs some text.
+      helply.notifyEvent(conversationId, "agent_message", message.content || (isImage ? "[Image attachment]" : "[File attachment]"));
     }
 
     // Broadcast via socket so widget and agent dashboards update in real-time

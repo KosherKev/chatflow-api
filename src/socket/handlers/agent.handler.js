@@ -137,13 +137,13 @@ const agentHandler = (io, socket) => {
 
       // If conversation was pending, first agent reply opens it
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
+      updates.$set = { aiHandled: false }; // a human replied: they have the chat now
       if (convo.status === "pending") {
-        updates.$set = {
-          status: "open",
-          assignedAgentId: socket.agentId,
-        };
+        updates.$set.status = "open";
+        updates.$set.assignedAgentId = socket.agentId;
       }
-      await Conversation.findByIdAndUpdate(conversationId, updates);
+      const before = await Conversation.findByIdAndUpdate(conversationId, updates); // returns the old state
+      if (helply.isTakeover(before)) helply.notifyEvent(conversationId, "agent_joined");
 
       const message = await Message.create({
         conversationId,
@@ -155,7 +155,6 @@ const agentHandler = (io, socket) => {
       });
 
       const agent = await Agent.findById(socket.agentId).select("name avatar");
-      if (convo.status === "pending") helply.notifyEvent(conversationId, "agent_joined");
       helply.notifyEvent(conversationId, "agent_message", message.content);
 
       // Emit to everyone in the conversation room (visitor + other agents)
@@ -253,7 +252,7 @@ const agentHandler = (io, socket) => {
           tenantId: socket.tenantId,
           assignedAgentId: null,
         },
-        { assignedAgentId: targetAgentId, status: "open" },
+        { assignedAgentId: targetAgentId, status: "open", aiHandled: false },
         { new: true }
       );
 
@@ -267,6 +266,8 @@ const agentHandler = (io, socket) => {
         });
         return;
       }
+
+      helply.notifyEvent(convo._id, "agent_joined");
 
       // Notify everyone on the tenant
       io.to(tenantRoom(socket.tenantId)).emit("conversation:updated", {
@@ -336,13 +337,14 @@ const agentHandler = (io, socket) => {
         async ({ entityId, fromStatuses, toStatus }) => {
           convo = await Conversation.findOneAndUpdate(
             { _id: entityId, tenantId: socket.tenantId, status: { $in: fromStatuses } },
-            { status: toStatus, closedAt: new Date() },
+            { status: toStatus, closedAt: new Date(), aiHandled: false },
             { new: true }
           );
           return { matchedCount: convo ? 1 : 0 };
         }
       );
       if (result.outcome !== "transitioned") return; // already closed, not this tenant's, or unknown
+      helply.notifyEvent(convo._id, "conversation_closed");
 
       io.to(conversationRoom(conversationId)).emit("conversation:closed", {
         conversationId,

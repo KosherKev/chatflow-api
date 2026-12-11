@@ -175,15 +175,13 @@ const assignConversation = async (req, res) => {
     const matchQuery = { _id: conversationId, tenantId };
     if (!force) matchQuery.assignedAgentId = null;
 
-    const conversation = await Conversation.findOneAndUpdate(
+    const before = await Conversation.findOneAndUpdate(
       matchQuery,
       { assignedAgentId: agentId, status: "open", aiHandled: false },
-      { new: true }
-    )
-      .populate("assignedAgentId", "name email avatar")
-      .populate("visitorId", "visitorId metadata");
+      { new: false }
+    );
 
-    if (!conversation) {
+    if (!before) {
       // Already assigned — return current state
       const current = await Conversation.findOne({ _id: conversationId, tenantId })
         .populate("assignedAgentId", "name email avatar");
@@ -194,7 +192,13 @@ const assignConversation = async (req, res) => {
       });
     }
 
-    helply.notifyEvent(conversation._id, "agent_joined");
+    // Re-assigning the person who already has the open chat changes nothing, so Helply isn't told again.
+    const unchanged = String(before.assignedAgentId) === String(agentId) && before.status === "open" && !before.aiHandled;
+    if (!unchanged) helply.notifyEvent(before._id, "agent_joined");
+
+    const conversation = await Conversation.findById(before._id)
+      .populate("assignedAgentId", "name email avatar")
+      .populate("visitorId", "visitorId metadata");
     return success(res, { conversation }, "Conversation assigned successfully");
   } catch (err) {
     console.error("assignConversation error:", err);
@@ -214,11 +218,16 @@ const assignToAi = async (req, res, tenantId, conversationId) => {
   if ((await aiCredits.getBalance(tenantId)) <= 0) {
     return res.status(402).json({ status: "error", code: "NO_AI_CREDITS", message: "No AI credits left. Add credits to use the AI agent." });
   }
-  const conversation = await Conversation.findOneAndUpdate(
+  const before = await Conversation.findOneAndUpdate(
     { _id: conversationId, tenantId },
     { assignedAgentId: null, status: "open", aiHandled: true },
-    { new: true }
-  )
+    { new: false }
+  );
+  // No person is on the chat any more. Helply has no "give back to the AI" event: agent_left
+  // is the closest, and Helply itself decides whether its AI may answer again.
+  if (!before.aiHandled) helply.notifyEvent(before._id, "agent_left");
+
+  const conversation = await Conversation.findById(before._id)
     .populate("assignedAgentId", "name email avatar")
     .populate("visitorId", "visitorId metadata");
 

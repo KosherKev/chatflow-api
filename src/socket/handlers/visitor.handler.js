@@ -13,6 +13,7 @@ const aiReply = require("../../services/aiReply.orchestrator");
 const { visitorLabel } = require("../../utils/visitorLabel");
 const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
 const flood = require("../../services/floodControl.service");
+const helply = require("../../services/helply.service");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -436,10 +437,11 @@ const visitorHandler = (io, socket) => {
 
       const convo = await Conversation.findOneAndUpdate(
         { _id: conversationId, visitorId: visitor._id, status: { $ne: "closed" } },
-        { status: "closed", closedAt: new Date() },
+        { status: "closed", closedAt: new Date(), aiHandled: false },
         { new: true }
       );
       if (!convo) return; // not found, not this visitor's, or already closed
+      helply.notifyEvent(convo._id, "conversation_closed");
 
       io.to(conversationRoom(conversationId)).emit("conversation:closed", {
         conversationId,

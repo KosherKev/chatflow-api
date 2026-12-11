@@ -3,6 +3,7 @@ const Conversation = require("../models/Conversation");
 const Visitor = require("../models/Visitor");
 const Agent = require("../models/Agent");
 const flood = require("../services/floodControl.service");
+const helply = require("../services/helply.service");
 const { success, error, badRequest, notFound, forbidden } = require("../utils/apiResponse");
 const { getIO } = require("../socket");
 const { checkAgentAssignable } = require("../services/agentScope.service");
@@ -98,7 +99,8 @@ const sendMessage = async (req, res) => {
         updates.$set.status = "open";
         if (agentId) updates.$set.assignedAgentId = agentId;
       }
-      await Conversation.findByIdAndUpdate(conversationId, updates);
+      const before = await Conversation.findByIdAndUpdate(conversationId, updates); // returns the old state
+      if (helply.isTakeover(before)) helply.notifyEvent(conversationId, "agent_joined");
     }
 
     // Quote of the message being replied to (must be in this same conversation).
@@ -135,6 +137,8 @@ const sendMessage = async (req, res) => {
       }
       throw e;
     }
+
+    if (senderType === "agent") helply.notifyEvent(conversationId, "agent_message", message.content);
 
     // Broadcast via socket so the widget and other connected clients
     // receive the message in real-time without polling.
