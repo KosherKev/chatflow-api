@@ -7,6 +7,10 @@
  *     window.ChatFlowConfig = { widgetId: "cf_xxxxxxxxxxxx" };
  *   </script>
  *   <script src="https://your-api.chatflow.app/widget/chatflow.js" async></script>
+ *
+ * Host page API (all optional): ChatFlow.identify(token), ChatFlow.getVisitorId(),
+ * ChatFlow.onVisitorId(fn), ChatFlowConfig.identityTokenProvider(visitorId). See api_routes.md,
+ * "Widget JavaScript API".
  */
 (function (window, document) {
   "use strict";
@@ -2055,10 +2059,16 @@
         lsSet(LS_VISITOR_ID,    d.visitor.visitorId);
         lsSet(LS_VISITOR_TOKEN, d.visitorToken);
         if (state.visitorId !== d.visitor.visitorId) identity.sent = null; // a new visitor needs the token again
+        var prevVisitorId = confirmedVisitorId;
         state.visitorId    = d.visitor.visitorId;
         state.visitorToken = d.visitorToken;
-        if (typeof cfg.identityTokenProvider === "function" && identity.token === null) refreshIdentity();
+        confirmedVisitorId = d.visitor.visitorId;
+        // A token is bound to one visitor id: when the id changed (stale session replaced by a new
+        // visitor), the host must mint a new one, so ask the provider again.
+        var idChanged = !!prevVisitorId && prevVisitorId !== confirmedVisitorId;
+        if (typeof cfg.identityTokenProvider === "function" && (identity.token === null || idChanged)) refreshIdentity();
         else sendIdentity();
+        if (prevVisitorId !== confirmedVisitorId) notifyVisitorId();
         if (!identity.timer && typeof cfg.identityTokenProvider === "function") {
           identity.timer = setInterval(refreshIdentity, 10 * 60 * 1000);
         }
@@ -2097,7 +2107,19 @@
   // only carries it to ChatFlow, which passes it on for verification. It is never shown or logged.
   //   ChatFlow.identify(token)            // after login (call again before it expires; "" / null on logout)
   //   ChatFlowConfig.identityToken        // or set before the script loads
-  //   ChatFlowConfig.identityTokenProvider = function () { return fetchTokenPromise; }  // refreshed every 10 min
+  //   ChatFlowConfig.identityTokenProvider = function (visitorId) { return fetchTokenPromise; }  // refreshed every 10 min
+  //
+  // The token's `vid` claim must equal this visitor's id, so the host needs to read it:
+  //   ChatFlow.getVisitorId()             // id once the visitor is registered with ChatFlow, else null
+  //   ChatFlow.onVisitorId(function (id) {})  // now if already known, and again if the id ever changes
+  //   ChatFlowConfig.onVisitorId = function (id) {}   // same, usable before the script loads
+  //   identityTokenProvider(visitorId)    // the provider also receives the id (extra argument; old providers ignore it)
+  var confirmedVisitorId = null; // set only after the server confirmed it this page load (localStorage may be stale)
+  var visitorIdListeners = typeof cfg.onVisitorId === "function" ? [cfg.onVisitorId] : [];
+  function callVisitorIdListener(fn) {
+    try { fn(confirmedVisitorId); } catch (e) { console.warn("[ChatFlow] onVisitorId callback failed:", e && e.message); }
+  }
+  function notifyVisitorId() { visitorIdListeners.slice().forEach(callVisitorIdListener); }
   var identity = { token: cfg.identityToken ? String(cfg.identityToken) : null, sent: null, timer: null };
 
   function sendIdentity() {
@@ -2113,7 +2135,7 @@
   function refreshIdentity() {
     if (typeof cfg.identityTokenProvider !== "function") return;
     try {
-      Promise.resolve(cfg.identityTokenProvider()).then(function(tok) {
+      Promise.resolve(cfg.identityTokenProvider(state.visitorId)).then(function(tok) {
         identity.token = tok ? String(tok) : "";
         sendIdentity();
       }).catch(function() {});
@@ -2121,6 +2143,12 @@
   }
 
   window.ChatFlow = window.ChatFlow || {};
+  window.ChatFlow.getVisitorId = function() { return confirmedVisitorId; };
+  window.ChatFlow.onVisitorId = function(fn) {
+    if (typeof fn !== "function") return;
+    visitorIdListeners.push(fn);
+    if (confirmedVisitorId) callVisitorIdListener(fn);
+  };
   window.ChatFlow.identify = function(token) {
     identity.token = token ? String(token) : "";
     sendIdentity();

@@ -1022,6 +1022,44 @@ The snippet stores this in `localStorage` alongside the `visitorId` and includes
 
 ---
 
+## Widget JavaScript API (host page)
+
+The embed script adds a global `ChatFlow` object. Everything here is optional; a page that uses none of it behaves as before.
+
+| Call | What it does |
+|---|---|
+| `ChatFlow.identify(token)` | Gives the widget a token signed by **your** backend for the logged-in customer (`""`/`null` on logout). Call it again before the token expires. |
+| `ChatFlowConfig.identityToken` | Same, set before the script loads. |
+| `ChatFlowConfig.identityTokenProvider = function (visitorId) {…}` | Returns the token (or a Promise of it). Called after the visitor is registered, every 10 minutes, and again if the visitor id changes. **New:** it receives the visitor id as its argument; providers written without a parameter keep working. |
+| `ChatFlow.getVisitorId()` | **New.** The ChatFlow visitor id (`v_<uuid>`), or `null` until the visitor has been registered with ChatFlow on this page load. |
+| `ChatFlow.onVisitorId(function (id) {…})` | **New.** Calls you at once if the id is known, and again whenever it changes. |
+| `ChatFlowConfig.onVisitorId = function (id) {…}` | **New.** Same, set before the script loads (the script is usually `async`, so `window.ChatFlow` may not exist yet). |
+
+Do not read `localStorage["cf_vid_<widgetId>"]`: it is an internal key, and a first-time visitor has none until registration finishes. The id returned here is the one ChatFlow sends to Helply as `externalVisitorId`.
+
+**Helply identity token.** Helply only trusts a token your backend signs, and its `vid` claim must equal the visitor id above (a token for another visitor is ignored). Because the id exists only after the widget loads, mint the token in the provider:
+
+```html
+<script>
+  window.ChatFlowConfig = {
+    widgetId: "cf_xxxxxxxxxxxx",
+    identityTokenProvider: function (visitorId) {
+      // your own endpoint; it calls Helply POST /v1/identity/tokens with {userId, name, visitorId}
+      return fetch("/api/helply-token?visitorId=" + encodeURIComponent(visitorId), { credentials: "include" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { return j && j.token; });   // falsy = anonymous
+    },
+  };
+</script>
+<script src="https://your-api.com/widget/chatflow.js" async></script>
+```
+
+Your endpoint must bind the token to the id it is given only for the customer who is logged in; Helply tokens live at most 15 minutes, and the widget re-calls the provider every 10. If you sign tokens yourself instead of calling Helply, put the id in the `vid` claim. To fetch the token only once, use `ChatFlow.onVisitorId(function (id) { …; ChatFlow.identify(token); })` instead.
+
+The widget passes the token to `POST /api/v1/widget/visitor/identify` (visitor token, body `{ "identityToken": "…" }`); ChatFlow stores it on the visitor, never returns or logs it, and forwards it to Helply with each relayed message.
+
+---
+
 *Last updated: Phase 4 — Widget Public Endpoints*
 
 ---
