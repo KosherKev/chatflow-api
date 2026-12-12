@@ -223,6 +223,7 @@ const assignToAi = async (req, res, tenantId, conversationId) => {
     { assignedAgentId: null, status: "open", aiHandled: true },
     { new: false }
   );
+  if (!before) return notFound(res, "Conversation not found"); // deleted between the lookup and the update
   // No person is on the chat any more. Helply has no "give back to the AI" event: agent_left
   // is the closest, and Helply itself decides whether its AI may answer again.
   if (!before.aiHandled) helply.notifyEvent(before._id, "agent_left");
