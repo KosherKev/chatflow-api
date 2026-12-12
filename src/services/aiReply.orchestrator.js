@@ -78,6 +78,35 @@ const postAiMessage = async ({ io, convo, tenantId, content, kind, usage = null 
 const typing = (io, convoId, isTyping) =>
   io.to(conversationRoom(String(convoId))).emit("agent:typing", { conversationId: convoId, agentId: "ai", isTyping });
 
+// The widget hides the typing bar after ~4 s without another agent:typing, and an AI call can take
+// 10-20 s, so re-emit `true` every 3 s while it runs and always finish with `false` (even on error).
+const withTyping = async (io, convoId, fn) => {
+  typing(io, convoId, true);
+  const timer = setInterval(() => typing(io, convoId, true), num(process.env.AI_TYPING_KEEPALIVE_MS, 3000));
+  timer.unref?.();
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
+    typing(io, convoId, false);
+  }
+};
+
+// Should a finished AI reply be thrown away? Only when it would land on top of a person or a closed
+// chat: the conversation was closed, a person was assigned, the AI agent's chat was handed to people,
+// or a person wrote after the visitor's last message. An agent merely being online is not enough:
+// replies take 10-20 s, so that would drop most of them whenever anyone opens the app.
+// `before` is the conversation as it was when the AI run started.
+const humanTookOver = async (before, convoId) => {
+  const after = await Conversation.findById(convoId).select("status assignedAgentId aiHandled").lean();
+  if (!after || after.status === "closed") return true;
+  if (after.assignedAgentId && String(after.assignedAgentId) !== String(before.assignedAgentId || "")) return true;
+  if (before.aiHandled && !after.aiHandled) return true;
+  const lastVisitor = await Message.findOne({ conversationId: convoId, senderType: "visitor" }).sort({ createdAt: -1 }).select("createdAt").lean();
+  if (!lastVisitor) return false;
+  return !!(await Message.exists({ conversationId: convoId, senderType: "agent", isAi: { $ne: true }, createdAt: { $gt: lastVisitor.createdAt } }));
+};
+
 // ── Helply path ──────────────────────────────────────────────────────────────
 // Helply is the AI; ChatFlow keeps its gates, credits and inbox. Every visitor message is
 // relayed (even with an agent online, so Helply's transcript is complete); Helply stays silent then.
@@ -121,9 +150,7 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
     return { handled: true, kind: "fallback" };
   };
 
-  typing(io, convo._id, true);
-  let r;
-  try { r = await helply.relayMessage(link, payload); } finally { typing(io, convo._id, false); }
+  const r = await withTyping(io, convo._id, () => helply.relayMessage(link, payload));
 
   if (!r.ok) {
     await refund(`helply error: ${r.status || r.error}`);
@@ -148,10 +175,9 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
   const d = r.data || {};
   if (d.ticketId) await Conversation.updateOne({ _id: convo._id }, { $set: { helplyTicketId: String(d.ticketId).slice(0, 100) } });
 
-  // A human may have arrived while Helply was thinking.
-  const after = await Conversation.findById(convo._id).select("status");
-  if (after?.status === "closed" || (!aiMode && (await agentOnline(tenantId)))) {
-    await refund("agent arrived; reply discarded");
+  // A person may have taken the chat while Helply was thinking.
+  if (await humanTookOver(convo, convo._id)) {
+    await refund("person took over; reply discarded");
     return { handled: false, reason: "handoff" };
   }
 
@@ -319,16 +345,10 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     }
     creditNotices.notify(tenantId, reservation.balance);
 
-    typing(io, convo._id, true);
-    let out;
-    try {
-      out = await aiReplyService.generate({
-        businessName: fresh.name, excerpts, history: history.slice(0, -1), message: content, timeoutMs: c.timeoutMs,
-        ...(aiMode ? { historyMessages: 30 } : {}),
-      });
-    } finally {
-      typing(io, convo._id, false);
-    }
+    const out = await withTyping(io, convo._id, () => aiReplyService.generate({
+      businessName: fresh.name, excerpts, history: history.slice(0, -1), message: content, timeoutMs: c.timeoutMs,
+      ...(aiMode ? { historyMessages: 30 } : {}),
+    }));
 
     if (out.noAnswer) {
       // The model couldn't answer from the excerpts: the visitor gets the fallback and we absorb the cost.
@@ -337,10 +357,9 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
       return fallback();
     }
 
-    // ── handoff re-check: a human may have arrived while the model was thinking ─
-    const after = await Conversation.findById(convo._id).select("status");
-    if (after?.status === "closed" || (!aiMode && (await agentOnline(tenantId)))) {
-      await credits.refund(tenantId, reservation.reservationId, { note: "agent arrived; reply discarded" });
+    // ── handoff re-check: a person may have taken the chat while the model was thinking ─
+    if (await humanTookOver(convo, convo._id)) {
+      await credits.refund(tenantId, reservation.reservationId, { note: "person took over; reply discarded" });
       reservation = null;
       return { handled: false, reason: "handoff" };
     }

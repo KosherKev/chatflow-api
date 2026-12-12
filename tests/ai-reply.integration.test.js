@@ -322,10 +322,23 @@ test("model timeout → refunded, nothing posted", async () => {
   assert.equal((await aiMessages(w)).length, 0);
 });
 
-test("handoff: a human coming online while the model is thinking discards the reply and refunds", async () => {
+test("handoff: an agent merely coming online while the model is thinking does NOT discard the reply", async () => {
   const w = await world({ balance: 1 });
   fakeAi.script(async () => {
     await M.Agent().create({ tenantId: w.tenantId, name: "Kofi", email: `kofi-${Date.now()}@example.test`, role: "agent", status: "active", isOnline: true });
+    return { text: "Answer that should still land" };
+  });
+  const { r } = await ask(w, "How long does shipping take?");
+  assert.equal(r.handled, true);
+  assert.equal((await aiMessages(w)).length, 1);
+  assert.equal(await balance(w), 0);
+});
+
+test("handoff: a person replying while the model is thinking discards the reply and refunds", async () => {
+  const w = await world({ balance: 1 });
+  fakeAi.script(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    await M.Message().create({ conversationId: w.convo._id, tenantId: w.tenantId, senderId: "system", senderType: "agent", content: "I'll take this one" });
     return { text: "Late answer nobody should see" };
   });
   const { r } = await ask(w, "How long does shipping take?");
