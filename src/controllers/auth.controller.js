@@ -11,6 +11,7 @@ const {
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
 const federatedTokenStore = require("../utils/federatedTokenStore");
+const { tagUser } = require("../services/telemetry.service");
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
@@ -52,6 +53,7 @@ const register = async (req, res) => {
     });
 
     const { accessToken, refreshToken } = buildTokens(tenant._id, tenant.tokenVersion, "tenant");
+    tagUser(res, tenant._id); // the signup request's own log line already carries the new id
 
     // Fire-and-forget welcome email
     emailService.sendTenantWelcome(tenant.email, tenant.name);
@@ -91,6 +93,7 @@ const login = async (req, res) => {
       }
 
       const { accessToken, refreshToken } = buildTokens(tenant._id, tenant.tokenVersion, "tenant");
+      tagUser(res, tenant._id);
 
       return success(res, {
         user: tenant.toSafeObject(),
@@ -117,6 +120,7 @@ const login = async (req, res) => {
     }
 
     const { accessToken, refreshToken } = buildTokens(agent._id, agent.tokenVersion, "agent");
+    tagUser(res, agent._id);
 
     return success(res, {
       user: agent.toSafeObject(),
@@ -167,6 +171,7 @@ const refresh = async (req, res) => {
       return unauthorized(res, "Session has been invalidated. Please login again");
     }
 
+    tagUser(res, user._id);
     const newAccessToken = generateAccessToken({
       id: user._id,
       tokenVersion,
@@ -299,6 +304,7 @@ const resetPassword = async (req, res) => {
     user.passwordResetExpires = null;
     user.tokenVersion += 1; // Invalidate all existing sessions
     await user.save();
+    tagUser(res, user._id);
 
     return success(res, {}, "Password reset successfully. Please login with your new password");
   } catch (err) {
@@ -339,6 +345,7 @@ const ssoExchange = async (req, res) => {
     }
 
     const { accessToken, refreshToken } = buildTokens(user._id, user.tokenVersion, type);
+    tagUser(res, user._id);
 
     return success(res, {
       user: user.toSafeObject(),

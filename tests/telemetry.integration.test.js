@@ -134,6 +134,47 @@ test("admin lookup: x-admin-token and the email in the query string are redacted
   assert.ok(!JSON.stringify(l).includes(process.env.SUPER_ADMIN_TOKEN));
 });
 
+test("metadata.userId: a signed-in user's entries carry their id (id only); signup's first request too", async () => {
+  const email = `uid-${Date.now()}@example.test`;
+  const reg = await request(app).post("/api/v1/auth/register").send({ name: "Uid Owner", email, password: "hunter2-secret-pw" });
+  assert.equal(reg.status, 201);
+  const id = String(reg.body.data.tenant._id || reg.body.data.tenant.id);
+  assert.match(id, /^[0-9a-f]{24}$/);
+  const access = reg.body.data.accessToken;
+  assert.equal((await request(app).get("/api/v1/tenant").set("Authorization", `Bearer ${access}`)).status, 200);
+  assert.equal((await request(app).post("/api/v1/auth/login").send({ email, password: "wrong-password" })).status, 401);
+  const login = await request(app).post("/api/v1/auth/login").send({ email, password: "hunter2-secret-pw" });
+  assert.equal(login.status, 200);
+
+  const logs = (await shipped()).filter((l) => l.metadata?.userId === id);
+  const byUrl = (u) => logs.filter((l) => String(l.metadata.url).split("?")[0] === u);
+  assert.equal(byUrl("/api/v1/auth/register").length, 1, "the signup request itself carries the new user's id");
+  assert.equal(byUrl("/api/v1/tenant").length, 1, "authenticated route carries the id");
+  assert.equal(byUrl("/api/v1/auth/login").length, 1, "only the successful login is tagged");
+  assert.equal(login.body.data.user.email, email);
+
+  const wrong = (await shipped()).filter((l) => String(l.metadata?.url).endsWith("/auth/login") && l.statusCode === 401).at(-1);
+  assert.ok(wrong, "failed login was logged");
+  assert.ok(!("userId" in wrong.metadata), "failed login has no userId key");
+
+  // id only: nothing else about the person rides along in metadata, and no PII anywhere
+  for (const l of logs) assert.deepEqual(Object.keys(l.metadata).sort(), ["hostname", "protocol", "url", "userId"]);
+  const all = JSON.stringify(logs);
+  for (const x of [email, "Uid Owner", access, "hunter2-secret-pw"]) assert.ok(!all.includes(x), "PII/credential in a user's log entries");
+});
+
+test("metadata.userId: omitted (no key, never empty) when no user is known", async () => {
+  assert.equal((await request(app).get("/health")).status, 200);
+  assert.equal((await request(app).get("/api/v1/tenant")).status, 401); // no token
+  assert.equal((await request(app).get("/api/v1/tenant").set("Authorization", "Bearer not.a.token")).status, 401);
+  const logs = (await shipped()).filter((l) => ["/health", "/api/v1/tenant"].includes(String(l.metadata?.url).split("?")[0]));
+  assert.ok(logs.length >= 3);
+  // Earlier tests' authenticated /api/v1/tenant calls are tagged; the 401s and /health must not be.
+  for (const l of logs.filter((x) => x.statusCode !== 200 || x.metadata.url === "/health")) {
+    assert.ok(!("userId" in l.metadata), `${l.metadata.url} ${l.statusCode} must omit userId`);
+  }
+});
+
 test("collector down: requests are unaffected", async () => {
   collectorDown = true;
   try {

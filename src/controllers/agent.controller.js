@@ -161,6 +161,7 @@ const acceptInvite = async (req, res) => {
     agent.inviteToken = null;
     agent.inviteExpires = null;
     await agent.save();
+    require("../services/telemetry.service").tagUser(res, agent._id);
     texifySync.pushAgentRoster(agent.tenantId).catch(() => {});
 
     return success(res, { agent: agent.toSafeObject() }, "Account activated successfully. You can now log in.");

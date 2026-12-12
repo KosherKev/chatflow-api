@@ -12,6 +12,15 @@
  *   TELEMETRY_COLLECTOR_URL   central-logging-service origin
  *   TELEMETRY_API_KEY         per-app key with the logs:write scope
  *   ENABLE_TELEMETRY          "false" to switch off without unsetting the above
+ *
+ * metadata.userId: every entry for a request made by a signed-in ChatFlow user
+ * carries that user's id (id only: no email, name or token), so Helply can find a
+ * customer's lines. It is the Mongo _id (24-hex string) of the Tenant (owner
+ * dashboard login) or the Agent (invited team member), the same id the app puts
+ * in the session JWT's `id`. Widget visitors are not covered. Requests with no
+ * known user (health, unauthenticated routes, failed logins) omit the field.
+ * Set by `protect` (req.userId) or, for the auth routes that mint a session,
+ * by tagUser(res, id).
  */
 
 const APP_ID = "chatflow";
@@ -34,6 +43,16 @@ const isConfigured = () => {
 let state = null; // { client, middleware } once loaded
 let loading = null;
 
+/** Record which signed-in user a request belongs to, for the log entry. Id only. */
+const tagUser = (res, id) => {
+  if (id && res && res.locals) res.locals.logUserId = String(id);
+};
+
+const userIdFor = (req, res) => {
+  const id = res.locals?.logUserId || req.userId;
+  return id ? String(id) : null;
+};
+
 /** Build the client + redacting middleware once. Resolves to null when unconfigured or on failure. */
 const load = () => {
   if (state) return Promise.resolve(state);
@@ -49,7 +68,17 @@ const load = () => {
           onReportError: (err, context) =>
             console.warn(`telemetry: ${context} failed: ${err?.message || String(err)}`),
         });
-        const middleware = adapter.createLogMiddleware({ client, redactKeys: REDACT_KEYS }); // bodies stay off
+        // One tiny middleware per request so `redact` can see that request's user
+        // (it runs at response finish, after auth). Bodies stay off.
+        const middleware = (req, res, next) =>
+          adapter.createLogMiddleware({
+            client,
+            redactKeys: REDACT_KEYS,
+            redact: (entry) => {
+              const userId = userIdFor(req, res);
+              return userId ? { ...entry, metadata: { ...entry.metadata, userId } } : entry;
+            },
+          })(req, res, next);
         state = { client, middleware };
         return state;
       })
@@ -86,4 +115,4 @@ const stop = async () => {
   if (s) await s.client.stop().catch(() => {});
 };
 
-module.exports = { APP_ID, isConfigured, load, requestLogger, stop, REDACT_KEYS };
+module.exports = { APP_ID, tagUser, isConfigured, load, requestLogger, stop, REDACT_KEYS };
