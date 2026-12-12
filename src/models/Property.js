@@ -98,6 +98,8 @@ const propertySchema = new mongoose.Schema(
         baseUrl: { type: String, default: null, maxlength: 300 },
         relayKeyEnc: { type: String, default: null, select: false },
         relayKeyPrefix: { type: String, default: null },
+        // `cursor` of the last GET /v1/relay/replies page handled (ISO time, inclusive on Helply's side).
+        repliesCursor: { type: String, default: null, maxlength: 64, select: false },
       },
       // Pro only: widget appearance (audit F-19). Only allowlisted values —
       // no arbitrary CSS or font URLs.

@@ -145,6 +145,8 @@ require("./src/services/inlet.service").startFlags();
 
 // ─── Init Socket.IO ───────────────────────────────────────────────────────────
 const io = initSocket(httpServer);
+// Replies written in Helply are polled in (no-op for properties without Helply).
+require("./src/services/helplyReplies.service").start(io);
 
 // ─── Start Server ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;

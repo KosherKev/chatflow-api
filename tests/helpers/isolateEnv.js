@@ -9,3 +9,6 @@
 for (const key of ["INLET_SECRET_KEY", "INLET_PRODUCT_ID", "INLET_API_URL", "TELEMETRY_COLLECTOR_URL", "TELEMETRY_API_KEY"]) {
   process.env[key] = "";
 }
+
+// The Helply replies poller only runs in tests that start it themselves.
+process.env.HELPLY_REPLIES_POLL = "false";

@@ -72,6 +72,11 @@ const getConfig = (link) => call(link, "GET", "/v1/relay/config", null, CONFIG_T
 
 const relayMessage = (link, payload) => call(link, "POST", "/v1/relay/message", payload, MESSAGE_TIMEOUT_MS);
 
+const REPLIES_TIMEOUT_MS = 8000;
+/** Replies written in Helply since `since` (ISO cursor, inclusive; omit on the first run). */
+const getReplies = (link, since) =>
+  call(link, "GET", `/v1/relay/replies${since ? `?since=${encodeURIComponent(since)}` : ""}`, null, REPLIES_TIMEOUT_MS);
+
 const sendEvent = (link, payload) => call(link, "POST", "/v1/relay/events", payload, EVENT_TIMEOUT_MS);
 
 /** Decrypted link for a property loaded with `+settings.helply.relayKeyEnc`, or null when Helply is off/unusable. */
@@ -126,6 +131,6 @@ const notifyEvent = (conversationId, type, text) => {
 const isTakeover = (before) => !!before && (before.status === "pending" || !!before.aiHandled);
 
 module.exports = {
-  encrypt, decrypt, normalizeBaseUrl, getConfig, relayMessage, sendEvent, linkFor, publicSettings, notifyEvent, isTakeover,
+  encrypt, decrypt, normalizeBaseUrl, getConfig, relayMessage, getReplies, sendEvent, linkFor, publicSettings, notifyEvent, isTakeover,
   GENERIC_FALLBACK,
 };

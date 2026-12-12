@@ -71,6 +71,10 @@ const messageSchema = new mongoose.Schema(
     // renders that side) and flagged here so clients can label them.
     isAi:   { type: Boolean, default: false },
     aiKind: { type: String, enum: ["answer", "fallback", "greeting", null], default: null },
+    // Id of the Helply reply this message was created from (replies written in Helply, polled
+    // by helplyReplies.service). Unique per conversation so a replayed or concurrently polled
+    // reply is stored once; its presence also marks the message as "came from Helply".
+    helplyReplyId: { type: String, default: undefined, maxlength: 100 },
     // Token usage of the model call behind an AI answer (cost visibility). No content.
     aiUsage: {
       inputTokens: { type: Number, default: null },
@@ -88,6 +92,11 @@ messageSchema.index({ conversationId: 1, createdAt: 1 });
 messageSchema.index(
   { conversationId: 1, senderId: 1, clientId: 1 },
   { unique: true, partialFilterExpression: { clientId: { $type: "string" } } }
+);
+
+messageSchema.index(
+  { conversationId: 1, helplyReplyId: 1 },
+  { unique: true, partialFilterExpression: { helplyReplyId: { $type: "string" } } }
 );
 
 const Message = mongoose.model("Message", messageSchema);
