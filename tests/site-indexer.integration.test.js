@@ -68,7 +68,7 @@ test.after(async () => {
   await site.close();
   setImmediate(() => process.exit(0));
 });
-test.beforeEach(() => { site.hits.length = 0; site.seenHeaders.length = 0; site.state.robots = "User-agent: *\nDisallow: /private\n"; site.state.robotsStatus = 200; site.state.failAbout = false; });
+test.beforeEach(() => { site.hits.length = 0; site.seenHeaders.length = 0; site.state.robots = "User-agent: *\nDisallow: /private\n"; site.state.robotsStatus = 200; site.state.failAbout = false; site.state.sitemaps = {}; });
 
 const fetcher = () => require("../src/services/knowledge/safeFetch");
 const crawler = () => require("../src/services/knowledge/crawler");
@@ -406,4 +406,88 @@ test("POST /knowledge/site/reindex: Pro only, needs a domain, returns 202, repor
 
   const other = await setup();
   assert.equal((await request(app).post(url).set(auth(other))).status, 404, "another tenant can't trigger it");
+});
+
+// ─── sitemap discovery ───────────────────────────────────────────────────────
+
+const urlset = (...paths) => `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths.map((p) => `<url><loc>${p}</loc></url>`).join("")}</urlset>`;
+const sitemapIndex = (...paths) => `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths.map((p) => `<sitemap><loc>${p}</loc></sitemap>`).join("")}</sitemapindex>`;
+const urlsOf = (r) => r.pages.map((p) => new URL(p.url).pathname);
+
+test("sitemap parsing: urlset, sitemap index, robots Sitemap: lines, garbage", () => {
+  const { parseSitemapXml, parseRobotsSitemaps } = require("../src/services/knowledge/sitemap");
+  assert.deepEqual(parseSitemapXml(urlset("http://a.test/x", "http://a.test/y")), { kind: "urlset", locs: ["http://a.test/x", "http://a.test/y"] });
+  assert.deepEqual(parseSitemapXml(sitemapIndex("http://a.test/s1.xml")), { kind: "index", locs: ["http://a.test/s1.xml"] });
+  assert.equal(parseSitemapXml("<html><body>not a sitemap</body></html>").kind, "unknown");
+  assert.equal(parseSitemapXml("").kind, "unknown");
+  assert.deepEqual(parseRobotsSitemaps("User-agent: *\nDisallow: /x\nSitemap: http://a.test/s.xml # c\nsitemap:http://a.test/t.xml\n"), ["http://a.test/s.xml", "http://a.test/t.xml"]);
+});
+
+test("sitemap.xml pages that the home page doesn't link to get indexed", async () => {
+  const { crawlSite } = crawler();
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/spa/pricing`, `${domain()}/spa/returns`) };
+  const r = await crawlSite(domain(), { fetchOptions: local() });
+  assert.ok(urlsOf(r).includes("/spa/pricing") && urlsOf(r).includes("/spa/returns"));
+  assert.equal(r.sitemap.urls, 2);
+  assert.deepEqual(r.sitemap.files, [`${domain()}/sitemap.xml`]);
+});
+
+test("sitemap index files and robots.txt Sitemap: lines are followed (same host only)", async () => {
+  const { crawlSite } = crawler();
+  site.state.robots = `User-agent: *\nDisallow: /private\nSitemap: ${domain()}/custom-map.xml\nSitemap: http://other.example.test/evil.xml\n`;
+  site.state.sitemaps["/custom-map.xml"] = { body: sitemapIndex(`${domain()}/map-a.xml`, "http://other.example.test/map-b.xml") };
+  site.state.sitemaps["/map-a.xml"] = { body: urlset(`${domain()}/spa/pricing`, "http://other.example.test/spa/offsite") };
+  const r = await crawlSite(domain(), { fetchOptions: local() });
+  assert.ok(urlsOf(r).includes("/spa/pricing"));
+  assert.ok(!r.pages.some((p) => /other\.example\.test/.test(p.url)));
+  assert.ok(!site.hits.some((h) => /offsite|map-b|evil\.xml/.test(h)));
+});
+
+test("sitemap URLs respect robots.txt, the page cap, and skip query strings / files", async () => {
+  const { crawlSite } = crawler();
+  site.state.robots = "User-agent: *\nDisallow: /private\nDisallow: /spa/hidden\n";
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/spa/hidden`, `${domain()}/spa/pricing?x=1`, `${domain()}/files.pdf`, `${domain()}/spa/returns`) };
+  const r = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 2 } });
+  assert.ok(!site.hits.includes("/spa/hidden"));
+  assert.ok(!site.hits.some((h) => h.includes("pricing?x=1") || h.includes("files.pdf")));
+  assert.equal(r.pages.length, 2); // home + the one allowed sitemap page
+  assert.deepEqual(urlsOf(r).sort(), ["/", "/spa/returns"]);
+  assert.equal(r.truncated, true);
+});
+
+test("a broken, hostile or redirecting sitemap never fails the crawl; redirects to the metadata IP are blocked", async () => {
+  const { crawlSite } = crawler();
+  for (const sm of [
+    { status: 500, body: "boom" },
+    { body: "<<<not xml" },
+    { body: "<html>not a sitemap</html>" },
+    { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" }, body: "" },
+    { status: 302, headers: { location: "http://other.example.test/sitemap.xml" }, body: "" },
+  ]) {
+    site.state.sitemaps["/sitemap.xml"] = sm;
+    const r = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 3 } });
+    assert.ok(r.pages.length >= 1);
+    assert.equal(r.sitemap.urls, 0);
+  }
+});
+
+test("sitemap reading is capped: number of sitemap files and URLs", async () => {
+  const { discoverSitemapUrls } = require("../src/services/knowledge/sitemap");
+  const { safeGet } = fetcher();
+  const get = (u) => safeGet(u, local());
+  site.state.sitemaps["/sitemap.xml"] = { body: sitemapIndex(...[1, 2, 3, 4, 5, 6, 7].map((n) => `${domain()}/m${n}.xml`)) };
+  for (let n = 1; n <= 7; n++) site.state.sitemaps[`/m${n}.xml`] = { body: urlset(`${domain()}/p${n}`) };
+  const r = await discoverSitemapUrls(get, new URL(domain()));
+  assert.equal(r.files.length, 5); // index + 4 children = the 5-fetch cap
+  assert.equal(r.truncated, true);
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(...[1, 2, 3, 4, 5].map((n) => `${domain()}/q${n}`)) };
+  const capped = await discoverSitemapUrls(get, new URL(domain()), [], { maxUrls: 3 });
+  assert.equal(capped.urls.length, 3);
+  assert.equal(capped.truncated, true);
+});
+
+test("no sitemap at all: crawl behaves exactly as before", async () => {
+  const { crawlSite } = crawler();
+  const r = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 3 } });
+  assert.deepEqual(r.sitemap, { files: [], urls: 0 });
 });

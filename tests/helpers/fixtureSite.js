@@ -11,7 +11,7 @@ const html = (title, body) => `<!doctype html><html><head><title>${title}</title
 const createFixtureSite = () => {
   const hits = [];
   const seenHeaders = [];
-  const state = { robots: "User-agent: *\nDisallow: /private\n", robotsStatus: 200, aboutText: "We are a family-run shop in Osu selling shoes and bags. Delivery in Accra takes 2 to 3 days.", failAbout: false };
+  const state = { sitemaps: {},  robots: "User-agent: *\nDisallow: /private\n", robotsStatus: 200, aboutText: "We are a family-run shop in Osu selling shoes and bags. Delivery in Accra takes 2 to 3 days.", failAbout: false };
 
   const routes = {
     "/": () => [200, "text/html", html("Osu Shop", `
@@ -40,6 +40,9 @@ const createFixtureSite = () => {
     "/deep2": () => [200, "text/html", html("Deep 2", `<main><p>Deep page number two with enough text to be indexed properly.</p><a href="/deep3">next</a></main>`)],
     "/deep3": () => [200, "text/html", html("Deep 3", `<main><p>Deep page number three with enough text to be indexed properly.</p></main>`)],
     "/big": () => [200, "text/html", html("Big", `<main><p>${"lorem ipsum dolor sit amet ".repeat(120000)}</p></main>`)],
+    "/spa/pricing": () => [200, "text/html", html("Pricing", `<main><h1>Pricing</h1><p>Shoes cost 120 cedis and bags cost 90 cedis, listed only in the sitemap.</p></main>`)],
+    "/spa/returns": () => [200, "text/html", html("Returns", `<main><h1>Returns</h1><p>Unworn shoes can be returned within 14 days, listed only in the sitemap.</p></main>`)],
+    "/spa/hidden": () => [200, "text/html", html("Hidden", `<main><p>Sitemap-listed page under a robots-disallowed path that must not be fetched.</p></main>`)],
     "/broken": () => [404, "text/html", html("Not found", "<p>nope</p>")],
   };
 
@@ -50,6 +53,8 @@ const createFixtureSite = () => {
       res.writeHead(state.robotsStatus, { "content-type": "text/plain" });
       return res.end(state.robotsStatus === 200 ? state.robots : "");
     }
+    const sm = state.sitemaps[req.url];
+    if (sm) { res.writeHead(sm.status || 200, { "content-type": "application/xml", ...(sm.headers || {}) }); return res.end(sm.body); }
     if (req.url === "/slow") return; // never answers
     const path = req.url.split("?")[0];
     const route = routes[path];

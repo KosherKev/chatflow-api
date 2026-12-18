@@ -6,6 +6,7 @@
 const cheerio = require("cheerio");
 const { safeGet, sameHost, SsrfError, FetchError, DEFAULTS } = require("./safeFetch");
 const { stripInjection } = require("../aiReplyGuard");
+const { parseRobotsSitemaps, discoverSitemapUrls } = require("./sitemap");
 
 // maxCharsPerPage keeps one huge page from consuming a property's whole chunk budget (~20 kB ≈ 10 chunks).
 const LIMITS = { maxPages: 30, maxDepth: 2, totalMs: 30000, maxBytes: DEFAULTS.maxBytes, minTextChars: 40, maxCharsPerPage: 20000 };
@@ -110,11 +111,11 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
   const base = new URL(first.url);
 
   // robots.txt — fail closed on server errors/timeouts, open on 404.
-  let rules = [];
+  let rules = [], robotsSitemaps = [];
   try {
     const rr = await get(new URL("/robots.txt", base).href);
     if (rr.status >= 500) throw new FetchError("robots.txt is unavailable", "ROBOTS_UNAVAILABLE");
-    if (rr.status === 200) rules = parseRobots(decode(rr.body, rr.headers));
+    if (rr.status === 200) { const t = decode(rr.body, rr.headers); rules = parseRobots(t); robotsSitemaps = parseRobotsSitemaps(t); }
   } catch (err) {
     if (err instanceof SsrfError) throw err;
     throw new FetchError("Couldn't read the site's robots.txt, so it wasn't indexed (to be safe).", "ROBOTS_UNAVAILABLE");
@@ -125,6 +126,21 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
   let truncated = false;
   const queue = [{ url: base.href, depth: 0, res: first }];
   seen.add(base.href);
+
+  // Sitemap URLs (same host) are queued right after the home page, ahead of its links, so JS-only sites
+  // whose HTML has no links still get indexed. They count against the same page/time limits and robots rules.
+  // depth = maxDepth: a sitemap already lists the pages, so we don't also expand their links.
+  const sm = await discoverSitemapUrls(get, base, robotsSitemaps);
+  if (sm.truncated) truncated = true;
+  let sitemapQueued = 0;
+  for (const href of sm.urls) {
+    const u = new URL(href);
+    if (SKIP_EXT.test(u.pathname) || u.search || seen.has(u.href)) continue;
+    if (!robotsAllows(rules, u.pathname)) { skipped.push({ url: u.href, reason: "disallowed by robots.txt" }); continue; }
+    seen.add(u.href);
+    queue.push({ url: u.href, depth: L.maxDepth });
+    sitemapQueued++;
+  }
 
   while (queue.length) {
     if (pages.length >= L.maxPages) { truncated = true; break; }
@@ -159,7 +175,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
   }
   if (queue.length) truncated = true;
   if (!pages.length) throw new FetchError("No readable text was found on the site.", "NO_CONTENT");
-  return { pages, skipped, truncated, startUrl };
+  return { pages, skipped, truncated, startUrl, sitemap: { files: sm.files, urls: sitemapQueued } };
 };
 
 module.exports = { crawlSite, extractPage, parseRobots, robotsAllows, normalizeStart, LIMITS };
