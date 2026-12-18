@@ -21,6 +21,7 @@ const knowledgeSourceSchema = new mongoose.Schema(
     note: { type: String, default: null },                 // e.g. "stopped at the page limit"
     indexStartedAt: { type: Date, default: null },
     reindexAttempts: { type: [Date], default: [] },        // last 24 h, for rate limiting
+    renderUsage: { type: [{ _id: false, at: Date, pages: Number }], default: [] }, // JS-rendered pages, for the per-tenant daily cap
   },
   { timestamps: true }
 );

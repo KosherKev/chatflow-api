@@ -43,6 +43,8 @@ const createFixtureSite = () => {
     "/spa/pricing": () => [200, "text/html", html("Pricing", `<main><h1>Pricing</h1><p>Shoes cost 120 cedis and bags cost 90 cedis, listed only in the sitemap.</p></main>`)],
     "/spa/returns": () => [200, "text/html", html("Returns", `<main><h1>Returns</h1><p>Unworn shoes can be returned within 14 days, listed only in the sitemap.</p></main>`)],
     "/spa/hidden": () => [200, "text/html", html("Hidden", `<main><p>Sitemap-listed page under a robots-disallowed path that must not be fetched.</p></main>`)],
+    "/app/rooms": () => [200, "text/html", html("App", `<div id="root"></div><script>render()</script>`)],
+    "/app/faq": () => [200, "text/html", html("App", `<div id="root"></div><script>render()</script>`)],
     "/broken": () => [404, "text/html", html("Not found", "<p>nope</p>")],
   };
 

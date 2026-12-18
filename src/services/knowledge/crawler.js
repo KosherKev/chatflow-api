@@ -7,43 +7,11 @@ const cheerio = require("cheerio");
 const { safeGet, sameHost, SsrfError, FetchError, DEFAULTS } = require("./safeFetch");
 const { stripInjection } = require("../aiReplyGuard");
 const { parseRobotsSitemaps, discoverSitemapUrls } = require("./sitemap");
+const { parseRobots, robotsAllows } = require("./robots");
 
 // maxCharsPerPage keeps one huge page from consuming a property's whole chunk budget (~20 kB ≈ 10 chunks).
 const LIMITS = { maxPages: 30, maxDepth: 2, totalMs: 30000, maxBytes: DEFAULTS.maxBytes, minTextChars: 40, maxCharsPerPage: 20000 };
 const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|ico|bmp|zip|gz|tar|rar|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|doc|docx|xls|xlsx|ppt|pptx|exe|dmg|apk)$/i;
-
-// ─── robots.txt ──────────────────────────────────────────────────────────────
-
-/** Parse the rules that apply to us (our own UA group, else `*`). Longest matching rule wins; Allow beats Disallow on ties. */
-const parseRobots = (text, ua = "chatflowbot") => {
-  const groups = [];
-  let cur = null;
-  for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.replace(/#.*$/, "").trim();
-    const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/);
-    if (!m) continue;
-    const key = m[1].toLowerCase(), val = m[2].trim();
-    if (key === "user-agent") {
-      if (!cur || cur.rules.length) { cur = { agents: [], rules: [] }; groups.push(cur); }
-      cur.agents.push(val.toLowerCase());
-    } else if ((key === "allow" || key === "disallow") && cur) cur.rules.push({ allow: key === "allow", path: val });
-  }
-  const mine = groups.filter((g) => g.agents.some((a) => a !== "*" && ua.includes(a)));
-  const chosen = mine.length ? mine : groups.filter((g) => g.agents.includes("*"));
-  return chosen.flatMap((g) => g.rules);
-};
-
-const ruleToRegex = (path) => new RegExp("^" + path.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\\\$$/, "$"));
-const robotsAllows = (rules, pathAndQuery) => {
-  let best = null;
-  for (const r of rules) {
-    if (r.path === "") continue; // "Disallow:" (empty) = allow everything
-    if (ruleToRegex(r.path).test(pathAndQuery)) {
-      if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.allow)) best = r;
-    }
-  }
-  return !best || best.allow;
-};
 
 // ─── extraction ──────────────────────────────────────────────────────────────
 
@@ -92,9 +60,11 @@ const decode = (buf, headers) => {
 /**
  * @param {string} domain  the property's website (bare domain or URL)
  * @param {object} fetchOptions  passed to safeGet (tests only: allowIps, allowAnyPort, dnsLookup)
+ * @param {object|null} renderer  optional JS render worker client (renderClient.createRenderer). Used ONLY for pages whose
+ *   static HTML has almost no text; pages with content are never rendered. Any render failure falls back to the static result.
  * @returns {{ pages:{url,title,text}[], skipped:{url,reason}[], truncated:boolean, startUrl:string }}
  */
-const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
+const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = null } = {}) => {
   const L = { ...LIMITS, ...limits };
   const started = Date.now();
   const get = (u) => safeGet(u, { ...fetchOptions, maxBytes: L.maxBytes });
@@ -123,7 +93,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
   if (!robotsAllows(rules, base.pathname + base.search)) throw new FetchError("The site's robots.txt asks crawlers not to index this page.", "ROBOTS_DISALLOWED");
 
   const pages = [], skipped = [], seen = new Set(), seenText = new Set();
-  let truncated = false;
+  let truncated = false, renderedPages = 0;
   const queue = [{ url: base.href, depth: 0, res: first }];
   seen.add(base.href);
 
@@ -150,14 +120,28 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
       const res = preloaded || (await get(url));
       if (res.status !== 200) { skipped.push({ url, reason: `status ${res.status}` }); continue; }
       if (!isHtml(res.headers)) { skipped.push({ url, reason: "not a web page" }); continue; }
-      const extracted = extractPage(decode(res.body, res.headers), res.url);
+      let extracted = extractPage(decode(res.body, res.headers), res.url);
+      let renderNote = "";
+      if (renderer && extracted.text.length < renderer.minTextChars) {
+        if (Date.now() - started > L.totalMs - 15000) renderNote = " (out of time to render it)";
+        else if (!renderer.canRender()) renderNote = renderer.lastError ? ` (render unavailable: ${renderer.lastError})` : " (render limit reached)";
+        else {
+          try {
+            const rr = await renderer.render(res.url);
+            const finalUrl = new URL(rr.finalUrl);
+            if (!sameHost(base, finalUrl)) throw new FetchError("The rendered page left the site", "CROSS_HOST_REDIRECT");
+            extracted = extractPage(rr.html, finalUrl.href);
+            renderedPages++;
+          } catch (err) { renderNote = ` (needs JavaScript; render failed: ${err.message})`; }
+        }
+      }
       const { title, links } = extracted;
       let text = stripInjection(extracted.text); // third-party page text: drop lines that read as instructions to an AI
       if (text.length > L.maxCharsPerPage) { text = text.slice(0, text.lastIndexOf(" ", L.maxCharsPerPage) > 0 ? text.lastIndexOf(" ", L.maxCharsPerPage) : L.maxCharsPerPage); truncated = true; }
       // Dedupe on whitespace-normalised text: the same page reached by two URLs rarely matches byte for byte.
       const key = text.replace(/\s+/g, " ").toLowerCase();
       if (text.length >= L.minTextChars && !seenText.has(key)) { seenText.add(key); pages.push({ url: res.url, title, text }); }
-      else skipped.push({ url, reason: text.length < L.minTextChars ? "no readable text" : "duplicate content" });
+      else skipped.push({ url, reason: text.length < L.minTextChars ? `no readable text${renderNote}` : "duplicate content" });
       if (depth >= L.maxDepth) continue;
       for (const link of links) {
         let u; try { u = new URL(link); } catch { continue; }
@@ -175,7 +159,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {} } = {}) => {
   }
   if (queue.length) truncated = true;
   if (!pages.length) throw new FetchError("No readable text was found on the site.", "NO_CONTENT");
-  return { pages, skipped, truncated, startUrl, sitemap: { files: sm.files, urls: sitemapQueued } };
+  return { pages, skipped, truncated, startUrl, sitemap: { files: sm.files, urls: sitemapQueued }, rendered: renderedPages };
 };
 
 module.exports = { crawlSite, extractPage, parseRobots, robotsAllows, normalizeStart, LIMITS };
