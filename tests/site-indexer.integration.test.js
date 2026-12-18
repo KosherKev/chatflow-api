@@ -491,3 +491,166 @@ test("no sitemap at all: crawl behaves exactly as before", async () => {
   const r = await crawlSite(domain(), { fetchOptions: local(), limits: { maxPages: 3 } });
   assert.deepEqual(r.sitemap, { files: [], urls: 0 });
 });
+
+// ─── JavaScript rendering (worker client + crawler + budget) ─────────────────
+
+const SECRET = "test-render-secret-0123456789";
+const rendered = (text) => `<html><head><title>Rendered</title></head><body><main><h1>${text}</h1><p>${text} body text that only exists after the JavaScript ran in the browser.</p><a href="/app/faq">FAQ</a></main></body></html>`;
+
+/** A fake render worker speaking the real contract: /health, POST /render with a bearer secret. */
+const fakeWorker = async ({ pages = {}, coldHealthFailures = 0, renderStatus = 200, secret = SECRET, finalUrlHost } = {}) => {
+  const calls = { health: 0, render: [] };
+  const server = require("node:http").createServer((req, res) => {
+    const send = (st, b) => { res.writeHead(st, { "content-type": "application/json" }); res.end(JSON.stringify(b)); };
+    if (req.url === "/health") { calls.health++; return calls.health <= coldHealthFailures ? send(503, {}) : send(200, { ok: true }); }
+    if (req.headers.authorization !== `Bearer ${secret}`) return send(401, { error: "unauthorized", code: "UNAUTHORIZED" });
+    let raw = ""; req.on("data", (c) => (raw += c)); req.on("end", () => {
+      const { url } = JSON.parse(raw); calls.render.push(url);
+      if (renderStatus !== 200) return send(renderStatus, { error: "worker trouble", code: "ERROR" });
+      const path = new URL(url).pathname;
+      if (!pages[path]) return send(502, { error: "no such page", code: "PAGE_FAILED" });
+      send(200, { finalUrl: finalUrlHost ? `http://${finalUrlHost}${path}` : url, status: 200, html: pages[path], truncated: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+};
+const mkRenderer = (w, o = {}) => require("../src/services/knowledge/renderClient").createRenderer({ url: w.url, secret: SECRET, maxPages: 12, retryDelayMs: 10, pollMs: 20, wakeTimeoutMs: 500, pageTimeoutMs: 2000, ...o });
+
+test("rendering: pages with no static text are rendered; pages that already have content are NEVER sent to the worker", async () => {
+  const { crawlSite } = crawler();
+  const w = await fakeWorker({ pages: { "/js-only": rendered("Our rooms"), "/app/faq": rendered("Frequently asked") } });
+  try {
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(w) });
+    // /js-only is empty in static HTML; its rendered DOM links to /app/faq, which is also an empty shell. Nothing else is sent.
+    assert.deepEqual(w.calls.render.map((u) => new URL(u).pathname).sort(), ["/app/faq", "/js-only"]);
+    assert.equal(r.rendered, 2);
+    const js = r.pages.find((p) => p.url.endsWith("/js-only"));
+    assert.match(js.text, /Our rooms body text/);
+    assert.ok(r.pages.some((p) => p.url.endsWith("/about")), "normal pages still indexed from static HTML");
+    assert.ok(urlsOf(r).includes("/app/faq"), "links found in the RENDERED page are followed");
+  } finally { await w.close(); }
+});
+
+test("rendering: sitemap-listed SPA routes are rendered, up to the per-crawl cap; the cap is enforced", async () => {
+  const { crawlSite } = crawler();
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/app/rooms`, `${domain()}/app/faq`) };
+  const w = await fakeWorker({ pages: { "/app/rooms": rendered("Rooms"), "/app/faq": rendered("FAQ page"), "/js-only": rendered("Our rooms") } });
+  try {
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(w) });
+    assert.ok(urlsOf(r).includes("/app/rooms") && urlsOf(r).includes("/app/faq"));
+    const capped = await fakeWorker({ pages: { "/app/rooms": rendered("Rooms"), "/app/faq": rendered("FAQ page"), "/js-only": rendered("Our rooms") } });
+    try {
+      const r2 = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(capped, { maxPages: 1 }) });
+      assert.equal(capped.calls.render.length, 1);
+      assert.equal(r2.rendered, 1);
+      assert.ok(r2.skipped.some((s) => /render limit reached/.test(s.reason)));
+    } finally { await capped.close(); }
+  } finally { await w.close(); }
+});
+
+test("rendering: a cold-starting worker is waited for; one that never wakes is given up on and the crawl falls back to static HTML", async () => {
+  const { crawlSite } = crawler();
+  const slow = await fakeWorker({ pages: { "/js-only": rendered("Our rooms") }, coldHealthFailures: 3 });
+  try {
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(slow) });
+    assert.equal(r.rendered, 1);
+    assert.ok(slow.calls.health >= 4);
+  } finally { await slow.close(); }
+  const dead = await fakeWorker({ pages: {}, coldHealthFailures: 999 });
+  try {
+    const rr = mkRenderer(dead, { wakeTimeoutMs: 150 });
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: rr });
+    assert.equal(r.rendered, 0);
+    assert.equal(dead.calls.render.length, 0, "never rendered anything");
+    assert.ok(r.pages.length >= 3, "static pages still indexed");
+    assert.ok(r.skipped.some((s) => /js-only|app/.test(s.url) && /no readable text.*render/.test(s.reason)));
+  } finally { await dead.close(); }
+  const gone = await fakeWorker({});
+  const url = gone.url; await gone.close(); // nothing listening any more
+  const r = await crawlSite(domain(), { fetchOptions: local(), renderer: require("../src/services/knowledge/renderClient").createRenderer({ url, secret: SECRET, wakeTimeoutMs: 100, pollMs: 20 }), limits: { maxPages: 6 } });
+  assert.equal(r.rendered, 0);
+});
+
+test("rendering: wrong secret, worker errors and off-site results all fall back safely and stop hammering the worker", async () => {
+  const { crawlSite } = crawler();
+  const badAuth = await fakeWorker({ secret: "a-different-secret-entirely", pages: { "/js-only": rendered("x") } });
+  try {
+    const rr = mkRenderer(badAuth);
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: rr });
+    assert.equal(r.rendered, 0);
+    assert.equal(rr.stats.attempted, 1, "one 401 and the renderer is switched off for this crawl");
+    assert.equal(rr.canRender(), false);
+  } finally { await badAuth.close(); }
+  const broken = await fakeWorker({ renderStatus: 500, pages: {} });
+  try {
+    site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/app/rooms`, `${domain()}/app/faq`) };
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(broken) });
+    assert.equal(r.rendered, 0);
+    assert.ok(broken.calls.render.length <= 4, `gave up after repeated failures (${broken.calls.render.length} calls)`);
+    assert.ok(r.pages.length >= 3);
+  } finally { await broken.close(); }
+  const offsite = await fakeWorker({ pages: { "/js-only": rendered("Our rooms") }, finalUrlHost: "other.example.test" });
+  try {
+    const r = await crawlSite(domain(), { fetchOptions: local(), renderer: mkRenderer(offsite) });
+    assert.equal(r.rendered, 0);
+    assert.ok(!r.pages.some((p) => /Our rooms/.test(p.text)));
+  } finally { await offsite.close(); }
+});
+
+test("rendering is OFF unless explicitly enabled with a URL and a secret; defaults are conservative; no renderer means no network call", async () => {
+  const { renderConfig } = require("../src/services/knowledge/renderClient");
+  const { buildRenderer } = indexer();
+  const tenantId = new (require("mongoose").Types.ObjectId)();
+  assert.equal(renderConfig({}).enabled, false);
+  assert.equal(renderConfig({ RENDER_WORKER_URL: "http://x.test", RENDER_WORKER_SECRET: "s" }).enabled, false);
+  assert.equal(renderConfig({ RENDER_WORKER_ENABLED: "true", RENDER_WORKER_URL: "http://x.test" }).enabled, false);
+  assert.equal(renderConfig({ RENDER_WORKER_ENABLED: "true", RENDER_WORKER_URL: "http://x.test", RENDER_WORKER_SECRET: "s" }).enabled, true);
+  const d = renderConfig({});
+  assert.deepEqual([d.dailyPagesPerTenant, d.maxPagesPerCrawl, d.minTextChars, d.crawlBudgetMs], [40, 12, 40, 120000]);
+  assert.equal(await buildRenderer({ tenantId }, {}), null);
+  assert.equal(await buildRenderer({ tenantId }, { RENDER_WORKER_ENABLED: "false", RENDER_WORKER_URL: "http://x.test", RENDER_WORKER_SECRET: "s" }), null);
+});
+
+test("per-tenant daily render cap: usage is shared across the tenant's properties, shrinks the crawl allowance, and expires after 24 h", async () => {
+  const { buildRenderer } = indexer();
+  const env = { RENDER_WORKER_ENABLED: "true", RENDER_WORKER_URL: "http://x.test", RENDER_WORKER_SECRET: "s", RENDER_DAILY_PAGES_PER_TENANT: "20", RENDER_MAX_PAGES_PER_CRAWL: "12" };
+  const mongoose = require("mongoose");
+  const tenantId = new mongoose.Types.ObjectId();
+  const other = new mongoose.Types.ObjectId();
+  const mk = (tid, usage) => Source().create({ propertyId: new mongoose.Types.ObjectId(), tenantId: tid, type: "site", title: "Website: x", renderUsage: usage });
+  assert.equal((await buildRenderer({ tenantId }, env)).canRender(), true);
+  await mk(tenantId, [{ at: new Date(), pages: 12 }]);
+  await mk(tenantId, [{ at: new Date(Date.now() - 30 * 60 * 60 * 1000), pages: 99 }]); // older than a day: ignored
+  await mk(other, [{ at: new Date(), pages: 500 }]); // someone else's usage: ignored
+  const r = await buildRenderer({ tenantId }, env); // 20 - 12 = 8 left
+  let n = 0;
+  while (r.canRender() && n < 50) { r.stats.attempted++; n++; }
+  assert.equal(n, 8);
+  await mk(tenantId, [{ at: new Date(), pages: 8 }]);
+  assert.equal(await buildRenderer({ tenantId }, env), null, "allowance used up: no renderer, static crawl only");
+});
+
+test("re-index with a renderer: indexes the JS-only page, records usage, mentions it in the note; a dead worker still gives a normal index", async () => {
+  const t = await setup();
+  const w = await fakeWorker({ pages: { "/js-only": rendered("Our rooms") } });
+  try {
+    const { source, done } = await indexer().startReindex({ property: t.property, fetchOptions: local(), renderer: mkRenderer(w) });
+    await done;
+    const s = await Source().findById(source._id);
+    assert.equal(s.status, "ready");
+    assert.match(s.note, /1 needed JavaScript to display/);
+    assert.equal(s.renderUsage.length, 1);
+    assert.ok(s.renderUsage[0].pages >= 1);
+    assert.ok((await Chunk().find({ sourceId: s._id })).some((c) => /Our rooms body text/.test(c.text)));
+  } finally { await w.close(); }
+  const t2 = await setup();
+  const dead = await fakeWorker({ renderStatus: 500 });
+  try {
+    const { source, done } = await indexer().startReindex({ property: t2.property, fetchOptions: local(), renderer: mkRenderer(dead) });
+    await done;
+    const s = await Source().findById(source._id);
+    assert.equal(s.status, "ready");
+    assert.ok(s.pagesIndexed >= 4);
+  } finally { await dead.close(); }
+});

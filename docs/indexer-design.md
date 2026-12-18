@@ -1,6 +1,6 @@
 # Website indexer: sitemap and JavaScript rendering
 
-Status: sitemap support is built (this PR). JS rendering is a proposal; Kevin picks the option.
+Status: sitemap support (PR #5) and the render worker (stacked on it) are built; the worker is off until Kevin deploys it and sets the env vars.
 
 ## Today
 
@@ -31,39 +31,43 @@ no text and no links and indexes as nothing ("No readable text was found").
 | SSRF | Browser makes its own sub-requests (scripts, XHR) that bypass our `safeGet` unless we proxy/intercept all of them | Same problem, but the worker can run with no route to internal networks | Vendor's problem, but we cannot verify it | Unchanged: already covered |
 | Effort | Medium | Medium-high (new deploy, auth between services) | Low | Low, unreliable |
 
-### Recommendation: B, a separate render worker, behind the existing crawler
+### Chosen: B, a separate render worker on Render's free tier (Kevin's decisions)
 
-Why: it keeps Chromium's memory and crashes away from live chat, and lets us sandbox the browser's network. A is
-cheapest to wire but one runaway page can take down production with no staging. C is the fastest path and a
-reasonable stop-gap, but it ships tenants' site content to a vendor and we can't enforce our own SSRF rules.
-D alone does not solve the stated problem (FYP frontend).
+Built in `render-worker/` (own Dockerfile and package; reuses `safeFetch.js` and `robots.js` from the API so the rules can't drift).
+Client in `src/services/knowledge/renderClient.js`, used by `crawler.js`, budgeted in `siteIndexer.js`. Setup steps: `render-worker/README.md`.
 
-Shape:
-- Worker exposes `POST /render {url}` returning `{finalUrl, html}`, authenticated with a shared secret, with its own
-  network policy: DNS resolved by a validating resolver, and Playwright request interception that aborts any request to
-  a non-public IP or non-80/443 port (re-using the `isBlockedIp` rules), a different host than the page for navigation
-  (sub-resources like CDN scripts are allowed but still IP-checked), `file:`/`data:` navigation, downloads, and service workers.
-- Render, wait for network idle (max 10 s), take `document.documentElement.outerHTML`, hand back to the existing
-  `extractPage`. Everything downstream (injection stripping, limits, chunking) is unchanged.
-- The API runs the same robots.txt check *before* asking the worker, so rendering never fetches a disallowed path.
-  Link discovery from the rendered DOM (SPA routes) uses the same same-host, depth and page caps.
-- Limits: per page 15 s hard timeout, 3 MB rendered HTML cap, max 1 render at a time per worker plus a queue,
-  browser context discarded per page (no cookies shared), JS dialogs auto-dismissed, no permissions, blocked images/fonts/media to save time.
-  Crawl overall budget raises from 30 s to about 120 s for rendered crawls, and re-index is already a background job.
-- Plan gating: Pro only (Pro already gates the indexer and AI reply). Add a per-tenant daily render-page budget,
-  reusing the existing re-index minimum interval and daily cap.
-- Fallback order per page: static HTML if it already has >= `minTextChars` of text (cheap, most sites); otherwise
-  rendered HTML if the worker is configured and the plan allows; if the worker is down, times out or is off, keep the
-  static result, mark the page "needs JavaScript" in `skipped`, and surface that reason to the owner. A worker outage must never fail an index
-  that static crawling can complete.
-- Rollout: feature flag via env (`RENDER_WORKER_URL` unset = off), tested against a fake worker (an HTTP stub, as the
-  fixture site does today) so the test suite never needs Chromium.
+**Render free web service, from Render's docs (checked 2026-12-18):** 0.1 CPU, 512 MB RAM; spins down after 15 min without
+inbound traffic and takes about a minute to wake; 750 free instance hours per workspace per month (the API service counts against
+the same pool if it is also free, a spun-down service uses none); can't receive private-network traffic (so the API calls the worker's
+public `onrender.com` URL with a bearer secret); "Render might restart a Free web service at any time".
 
-## Decisions for Kevin (rendering phase)
+**Will Chromium fit?** Probably, barely, and slowly. These are estimates, NOT measurements (I could not pull the ~1.5 GB Playwright image
+in this session to measure): Node worker ~60-80 MB + Chromium browser/renderer/utility processes ~250-350 MB for a light page with images
+off = roughly 330-430 MB of 512 MB. A heavy SPA can exceed that and the instance will be OOM-restarted (the worker survives that: the API
+sees a failed render and falls back). At 0.1 CPU expect ~5-15 s per page, so a 12-page crawl takes about 1-3 min, hence the 120 s budget.
+If Metrics show memory near the limit or repeated restarts, the free tier is not enough: turn the feature off (`RENDER_WORKER_ENABLED=false`)
+or move the worker to a paid plan with more RAM (Starter is 512 MB too; Standard is 2 GB).
 
-1. Option: B worker (recommended), C hosted API as a quick start, or A in-process (not recommended).
-2. Budget: accept an extra Render service (~$25+/mo) or per-page vendor fees. If C, which vendor and is sending tenant site content to them acceptable?
-3. Gating: Pro only, and what daily rendered-page cap per tenant.
-4. Trigger: render only when static HTML is empty (recommended, cheapest), or always for Pro.
-5. Time budget: allow the rendered crawl up to about 2 minutes, and a page cap of 30 or higher for rendered sites.
-6. Whether to also support `.xml.gz` sitemaps and raise the 500-URL read cap.
+**Flow.** Static fetch first. Only if a page's extracted text is under `RENDER_MIN_TEXT_CHARS` (40, the same floor below which the crawler
+discards a page anyway) is it sent to the worker; pages with content are never rendered. Links found in the rendered DOM are followed
+under the normal depth/page/host rules; sitemap routes are rendered the same way.
+
+**Free-tier behaviour.** First render in a crawl wakes the worker by polling `/health` (up to `RENDER_WAKE_TIMEOUT_MS`, 75 s). If it
+doesn't wake, or fails twice, or rejects our secret, rendering is switched off for the rest of that crawl and the static result is
+used (skip reason: "needs JavaScript; render failed ..."). A worker outage never fails an index that static crawling can complete.
+One page at a time, queue of 3 then 503, 20 s page / 28 s hard timeout, one reused browser recycled every 20 pages and after a timeout,
+fresh context per page, 3 MB HTML cap.
+
+**Safety.** Page URL: same SSRF rules as `safeFetch`. All Chromium traffic is forced through a local proxy with the same rules (private,
+loopback, link-local and metadata addresses refused; connects to the address that passed the check, so no rebinding; ports 80/443; 15 MB
+per page). robots.txt is checked by the API and again by the worker (404 allowed, 5xx refuses). Navigation can't leave the site; no
+`file:`/`data:`, no images/media/fonts, no service workers or persisted storage. Chromium runs with `--no-sandbox` (common in containers);
+the container has no database credentials and only one secret, and its network is the SSRF proxy.
+
+**Gating and caps (all env, defaults conservative).** Off unless `RENDER_WORKER_ENABLED=true` plus URL and secret. Only reachable from the
+Pro-gated re-index route. `RENDER_DAILY_PAGES_PER_TENANT=40` rendered pages per rolling 24 h, shared across a tenant's properties
+(stored as `renderUsage` on the site source; concurrent crawls can overshoot by one crawl's allowance), `RENDER_MAX_PAGES_PER_CRAWL=12`.
+Page cap stays 30; crawl time budget is 120 s when rendering is on, 30 s otherwise.
+
+Not done / limits: sitemap `.xml.gz` stays unsupported and the 500-URL cap stays (Kevin's call). The real Chromium path (`render-worker/src/index.js`
+launch flags, Dockerfile) has NOT been run end to end; everything around it is tested with a fake browser and a fake worker.
