@@ -11,6 +11,7 @@ const { createFixtureSite } = require("./helpers/fixtureSite");
 const { createServer, authOk } = require("../render-worker/src/server");
 const { createProxy } = require("../render-worker/src/proxy");
 const { createRenderService, allowRequest } = require("../render-worker/src/renderer");
+const { chromiumArgs } = require("../render-worker/src/launch");
 
 let site, PORT;
 const guard = () => ({ allowIps: ["127.0.0.1"], allowAnyPort: true });
@@ -215,4 +216,58 @@ test("render service: one page at a time, a full queue answers 503, the browser 
   const r = await svc2.render(url);
   assert.equal(r.truncated, true);
   assert.equal(r.html.length, 10);
+});
+
+// ─── hardening: launch flags, crash recovery, warm-up, logging ───────────────
+
+test("chromium flags: SSRF proxy with loopback not bypassed, small-/dev/shm and low-memory flags, no single-process", () => {
+  const args = chromiumArgs(4321);
+  for (const f of ["--proxy-server=http://127.0.0.1:4321", "--proxy-bypass-list=<-loopback>", "--disable-dev-shm-usage", "--no-sandbox", "--disable-gpu", "--renderer-process-limit=1"]) assert.ok(args.includes(f), f);
+  assert.ok(args.some((a) => a.startsWith("--js-flags=--max-old-space-size=")));
+  assert.ok(!args.includes("--single-process"), "single-process crashes on any renderer fault and takes the browser with it");
+});
+
+test("crash recovery: a browser that disconnected is relaunched on the next render; a failed launch is not cached", async () => {
+  let launches = 0, handler, connected = true, failNext = false;
+  const launch = async () => {
+    launches++;
+    if (failNext) { failNext = false; throw new Error("spawn failed"); }
+    const b = fakeBrowser();
+    const inner = await b.launch();
+    connected = true;
+    return { ...inner, isConnected: () => connected, on: (ev, fn) => { if (ev === "disconnected") handler = fn; } };
+  };
+  const logs = [];
+  const svc = createRenderService({ launch, guard: guard(), log: (m) => logs.push(m) });
+  const url = `http://127.0.0.1:${PORT}/contact`;
+  await svc.render(url);
+  assert.equal(launches, 1);
+  connected = false; handler();                     // Chromium died between renders
+  assert.equal(svc.state().browserUp, false);
+  await svc.render(url);
+  assert.equal(launches, 2, "relaunched");
+  failNext = true; connected = false; handler();
+  await assert.rejects(() => svc.render(url), (e) => e.code === "PAGE_FAILED" && e.status === 502);
+  await svc.render(url);                            // the failed launch did not poison the service
+  assert.ok(logs.some((l) => /browser disconnected/.test(l)) && logs.some((l) => /^render ok host=127\.0\.0\.1 /.test(l)) && logs.some((l) => /^render fail .*code=PAGE_FAILED/.test(l)));
+  assert.ok(logs.every((l) => !l.includes("/contact")), "page paths are never logged");
+});
+
+test("warm-up shares one launch with the first render, and a launch that finishes after the cap is closed, not leaked", async () => {
+  let launches = 0, closed = 0, release;
+  const gate = new Promise((r) => { release = r; });
+  const launch = async () => { launches++; await gate; return { ...(await fakeBrowser().launch()), close: async () => { closed++; } }; };
+  const svc = createRenderService({ launch, guard: guard() });
+  const w = svc.warm();
+  const r = svc.render(`http://127.0.0.1:${PORT}/contact`);
+  release();
+  assert.equal(await w, true);
+  await r;
+  assert.equal(launches, 1);
+  let release2; const gate2 = new Promise((r2) => { release2 = r2; });
+  const slow = createRenderService({ launch: async () => { await gate2; return { close: async () => { closed++; }, newContext: async () => {} }; }, guard: guard(), launchTimeoutMs: 30 });
+  assert.equal(await slow.warm(), false);
+  release2();
+  await new Promise((r2) => setTimeout(r2, 20));
+  assert.equal(closed, 1, "late browser closed");
 });

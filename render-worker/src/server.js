@@ -18,9 +18,9 @@ const authOk = (header, secret) => {
 const createServer = ({ secret, service }) => {
   if (!secret || secret.length < 16) throw new Error("RENDER_WORKER_SECRET must be set (16+ characters)");
   const send = (res, status, body) => { const s = JSON.stringify(body); res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(s) }); res.end(s); };
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
-      if (req.method === "GET" && req.url === "/health") return send(res, 200, { ok: true });
+      if ((req.method === "GET" || req.method === "HEAD") && req.url === "/health") return send(res, 200, { ok: true });
       if (req.method !== "POST" || req.url !== "/render") return send(res, 404, { error: "not found", code: "NOT_FOUND" });
       if (!authOk(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized", code: "UNAUTHORIZED" });
       let raw = "";
@@ -31,6 +31,10 @@ const createServer = ({ secret, service }) => {
       catch (err) { return send(res, err.status || 500, { error: err.message, code: err.code || "ERROR" }); }
     } catch (err) { console.error("worker error:", err.message); if (!res.headersSent) send(res, 500, { error: "internal", code: "ERROR" }); }
   });
+  // Render's proxy keeps connections open longer than Node's 5 s default, which shows up as sporadic 502s; and a client that
+  // trickles its body must not hold a slot forever.
+  server.keepAliveTimeout = 65000; server.headersTimeout = 66000; server.requestTimeout = 60000;
+  return server;
 };
 
 module.exports = { createServer, authOk };
