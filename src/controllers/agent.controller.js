@@ -13,7 +13,6 @@ const {
 const emailService = require("../services/email.service");
 const cloudinaryService = require("../services/cloudinary.service");
 const notificationBadge = require("../services/notificationBadge.service");
-const texifySync = require("../services/texifySync.service");
 const inlet = require("../services/inlet.service");
 const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
@@ -101,7 +100,6 @@ const inviteAgent = async (req, res) => {
     // Resolve tenant name for the email
     const tenant = await Tenant.findById(tenantId).select("name");
     emailService.sendAgentInvite(email, name, tenant?.name || "Your Team", inviteToken);
-    texifySync.pushAgentRoster(tenantId).catch(() => {});
 
     // NOTE: inviteToken is intentionally NOT included in the response body —
     // it is delivered exclusively via the invite email (see
@@ -162,7 +160,6 @@ const acceptInvite = async (req, res) => {
     agent.inviteExpires = null;
     await agent.save();
     require("../services/telemetry.service").tagUser(res, agent._id);
-    texifySync.pushAgentRoster(agent.tenantId).catch(() => {});
 
     return success(res, { agent: agent.toSafeObject() }, "Account activated successfully. You can now log in.");
   } catch (err) {
@@ -207,7 +204,6 @@ const updateAgent = async (req, res) => {
     if (role && role !== "owner") agent.role = role;
 
     await agent.save();
-    if (role) texifySync.pushAgentRoster(tenantId).catch(() => {});
     if (agent.role !== previousRole) {
       inlet.audit({
         type: "permission_change", actorLabel: inlet.actorFromRequest(req), action: "agent.role_changed",
@@ -273,7 +269,6 @@ const removeAgent = async (req, res) => {
     }
 
     await Agent.findByIdAndDelete(agentId);
-    texifySync.pushAgentRoster(tenantId).catch(() => {});
     inlet.audit({
       type: "permission_change", actorLabel: inlet.actorFromRequest(req), action: "agent.removed",
       targetType: "agent", targetId: agent._id, before: { role: agent.role, email: agent.email, tenantId: String(tenantId) },

@@ -457,3 +457,8 @@ From `git log` only: Helply error codes are parsed and each conversation's event
 - **Typing keep-alive**: `withTyping` re-emits `true` every 3 s until the call settles, then `false` in `finally` (both paths).
 **Verified:** new `tests/helply-replies.integration.test.js` (15) against a fake Helply: dedupe by id and cursor advance and persistence, concurrent polls, other-property/bad-id items ignored, non-fatal failures, 401 disables, not echoed back, discard cases, typing repeats and ends with false. Full suite on 2026-12-10 was 324/324; the 2026-12-14 rerun is in the status block at the top.
 **Not verified:** against a real Helply or a real widget in a browser.
+
+### 2026-12-25 — Texify federation removed from the API
+**Decision (Kevin, 2026-12-11):** Texify and ChatFlow stay separate products with no shared identity. Texify removed its side and its `CHATFLOW_*` variables on 2026-12-25.
+**Removed:** all of `/api/v1/internal/*` (federated-token, provision-tenant, verify-credentials, agents-for-tenant, texify-link-established), `POST /auth/sso-exchange`, the roster push to Texify, `Tenant.texifyLinked`, and the `INTERNAL_API_SECRET` and `TEXIFY_API_URL` variables. Older entries above that describe these are history.
+**Left for Kevin:** delete `INTERNAL_API_SECRET` and `TEXIFY_API_URL` from Render after deploy; optionally run `scripts/unset-texify-linked.js` (dry run by default).
