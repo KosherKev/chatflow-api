@@ -48,16 +48,6 @@ const tenantSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
-    // Set once Texify has successfully established (or re-confirmed) a
-    // federated link for this tenant — either by creating/linking the
-    // ChatFlow account, or by any of its agents signing into Texify with
-    // their ChatFlow credentials. Gates whether agent add/remove/role-change
-    // pushes a roster update to Texify (texifySync.service.js) — never
-    // written by anything except POST /internal/texify-link-established.
-    texifyLinked: {
-      type: Boolean,
-      default: false,
-    },
     avatar: {
       type: String,
       default: null,

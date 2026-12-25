@@ -117,10 +117,6 @@ app.use("/api/v1/billing", restrictedCors, generalLimiter, require("./src/routes
 app.use("/api/v1/cron", restrictedCors, generalLimiter, require("./src/routes/cron.routes"));
 app.use("/api/v1/admin", restrictedCors, generalLimiter, require("./src/routes/admin.routes"));
 app.use("/api/v1/upload", openCors, generalLimiter, require("./src/routes/upload.routes"));
-// Internal, server-to-server only (federated-login handoff from Texify's api
-// backend). Protected by internalAuth (shared-secret header), not CORS — a
-// browser is never the caller here, so no restrictedCors/openCors is applied.
-app.use("/api/v1/internal", generalLimiter, require("./src/routes/internal.routes"));
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
 app.use((req, res) => {
