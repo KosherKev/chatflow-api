@@ -437,7 +437,7 @@ const visitorHandler = (io, socket) => {
 
       const convo = await Conversation.findOneAndUpdate(
         { _id: conversationId, visitorId: visitor._id, status: { $ne: "closed" } },
-        { status: "closed", closedAt: new Date(), aiHandled: false },
+        { status: "closed", closedAt: new Date(), aiHandled: false, aiHandoffAt: null },
         { returnDocument: "after" }
       );
       if (!convo) return; // not found, not this visitor's, or already closed
