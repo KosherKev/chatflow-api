@@ -5,6 +5,7 @@
  * run against the unfixed code first (see PROGRESS.md). Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -18,7 +19,7 @@ try {
 
 const TEST_PORT = 58748;
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-flood";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-flood";
@@ -92,7 +93,7 @@ async function newVisitor(p) {
 }
 const openConvo = (p, v) => M.Conversation().create({ visitorId: v.doc._id, propertyId: p.propertyId, tenantId: p.tenantId, status: "open", subject: "existing" });
 const connect = (token) => new Promise((resolve, reject) => {
-  const s = Client(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+  const s = Client(`http://[::1]:${serverPort()}`, { auth: { token }, transports: ["websocket"], reconnection: false });
   s.on("connect", () => resolve(s));
   s.on("connect_error", (e) => reject(new Error(e.message)));
   setTimeout(() => reject(new Error("connect timeout")), 5000);

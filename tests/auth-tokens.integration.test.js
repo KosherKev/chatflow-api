@@ -7,6 +7,7 @@
  * Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -23,7 +24,7 @@ try {
 const TEST_PORT = 58764;
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-onetime-AAAA";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-onetime-BBBB"; // deliberately different
@@ -115,7 +116,7 @@ test("a reset token is never a session: rejected by REST and by the socket", asy
   assert.equal((await request(app).get("/api/v1/tenant").set({ Authorization: `Bearer ${token}` })).status, 401);
 
   const err = await new Promise((resolve) => {
-    const s = Client(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+    const s = Client(`http://[::1]:${serverPort()}`, { auth: { token }, transports: ["websocket"], reconnection: false });
     s.on("connect", () => { s.close(); resolve(null); });
     s.on("connect_error", (e) => { s.close(); resolve(e); });
   });

@@ -16,6 +16,7 @@
  * Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -32,7 +33,7 @@ try {
 const TEST_PORT = 58735;
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-widget";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-widget";
@@ -157,7 +158,7 @@ test("F-14: visitor:close ends the visitor's own conversation and broadcasts con
     visitorId: visitor._id, propertyId, tenantId, status: "open", subject: "to be closed",
   });
 
-  const visitorSocket = Client(`http://localhost:${TEST_PORT}`, {
+  const visitorSocket = Client(`http://[::1]:${serverPort()}`, {
     auth: { token: visitorToken },
     transports: ["websocket"],
     reconnection: false,
@@ -205,7 +206,7 @@ test("F-14: visitor:close is a no-op for a conversation that isn't the visitor's
     subject: "belongs to visitor B",
   });
 
-  const socketA = Client(`http://localhost:${TEST_PORT}`, {
+  const socketA = Client(`http://[::1]:${serverPort()}`, {
     auth: { token: setupA.visitorToken },
     transports: ["websocket"],
     reconnection: false,

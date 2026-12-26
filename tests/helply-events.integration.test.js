@@ -3,6 +3,7 @@
  * without ever blocking ChatFlow. Real REST + Socket.IO paths against a fake Helply.
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const http = require("node:http");
@@ -17,7 +18,7 @@ try {
 
 const TEST_PORT = 58771;
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-helply-events";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-helply-events";
@@ -120,7 +121,7 @@ async function world({ link = true, status = "pending", aiHandled = false } = {}
 }
 
 const connect = async (token) => {
-  const s = Client(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+  const s = Client(`http://[::1]:${serverPort()}`, { auth: { token }, transports: ["websocket"], reconnection: false });
   sockets.push(s);
   await new Promise((resolve, reject) => { s.once("connect", resolve); s.once("connect_error", reject); });
   return s;

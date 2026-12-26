@@ -12,3 +12,17 @@ for (const key of ["INLET_SECRET_KEY", "INLET_PRODUCT_ID", "INLET_API_URL", "TEL
 
 // The Helply replies poller only runs in tests that start it themselves.
 process.env.HELPLY_REPLIES_POLL = "false";
+
+// Test servers listen on OS-assigned ports (supertest's per-request server, server.js with
+// PORT=0). Node binds those to the wildcard address, and supertest hard-codes
+// http://127.0.0.1:<port>. A listener bound to 127.0.0.1 only can share a port number with a
+// wildcard listener, and then connections to 127.0.0.1:<port> go to THAT server, not ours. Plenty
+// of such servers run on a dev machine (Claude Code's own loopback servers answer every unknown
+// request with a plain-text `404 not found`), and the tests saw it as a register / create call
+// that "failed" at random. Nothing but a wildcard listener can answer on [::1]:<port> for a port
+// we hold on the wildcard address, so aim supertest there.
+const Test = require("supertest/lib/test");
+const serverAddress = Test.prototype.serverAddress;
+Test.prototype.serverAddress = function (app, path) {
+  return serverAddress.call(this, app, path).replace("://127.0.0.1:", "://[::1]:");
+};
