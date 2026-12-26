@@ -751,15 +751,23 @@ test("rendering: a JS-only home page's rendered links lead to a second JS-only p
   } finally { await w.close(); await s.close(); }
 });
 
-test("rendering: a slow first render (cold start) that uses up the render window leaves the second page unrendered, and the skip reason says why", async () => {
+test("rendering: the cold-start wake no longer eats the render reserve, but slow renders themselves still do, and the skip reason says why", async () => {
   const { crawlSite } = crawler();
-  const s = await shellSite();
-  const w = await fakeWorker({ pages: { "/": renderedLinking("Welcome home", "/second"), "/second": renderedLinking("Second page", null) } });
-  // Every worker call takes 1.2 s (stands in for a ~60 s cold start). Budget 17 s, 15 s reserved for rendering: only 2 s of slack (health + render = 2.4 s).
-  const slowFetch = async (...a) => { await new Promise((r) => setTimeout(r, 1200)); return fetch(...a); };
-  try {
-    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { fetchImpl: slowFetch, wakeTimeoutMs: 5000, pageTimeoutMs: 5000 }), limits: { totalMs: 17000 } });
-    assert.deepEqual(w.calls.render.map((u) => new URL(u).pathname), ["/"], "second page never reached the worker");
-    assert.ok(r.skipped.some((x) => x.url.endsWith("/second") && /out of time to render it/.test(x.reason)));
-  } finally { await w.close(); await s.close(); }
+  const run = async (delayMs) => {
+    const s = await shellSite();
+    const w = await fakeWorker({ pages: { "/": renderedLinking("Welcome home", "/second"), "/second": renderedLinking("Second page", null) } });
+    // Every worker call takes delayMs (health = the wake, excluded from the budget; render = counted). Budget 17 s, 15 s reserved: 2 s of slack for rendering.
+    const slowFetch = async (...a) => { await new Promise((r) => setTimeout(r, delayMs)); return fetch(...a); };
+    try {
+      const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { fetchImpl: slowFetch, wakeTimeoutMs: 5000, pageTimeoutMs: 5000 }), limits: { totalMs: 17000 } });
+      return { r, paths: w.calls.render.map((u) => new URL(u).pathname) };
+    } finally { await w.close(); await s.close(); }
+  };
+  // 1.2 s wake + 1.2 s render: the old accounting (2.4 s > 2 s slack) skipped page two; now only the 1.2 s render counts.
+  const ok = await run(1200);
+  assert.deepEqual(ok.paths, ["/", "/second"]);
+  // 2.2 s per call: the render alone uses the slack, so the second page is skipped with a clear reason.
+  const slow = await run(2200);
+  assert.deepEqual(slow.paths, ["/"], "second page never reached the worker");
+  assert.ok(slow.r.skipped.some((x) => x.url.endsWith("/second") && /out of time to render it/.test(x.reason)));
 });
