@@ -197,6 +197,27 @@ const sendNewConversationPush = async (agents, tenantName, messagePreview, conve
 };
 
 /**
+ * The AI could not answer and handed the chat to people. Same deep link as a new chat
+ * (data.conversationId) plus type "ai_handoff" so the app can tell them apart.
+ */
+const sendAiHandoffPush = async (agents, tenantName, messagePreview, conversationId, badgeCount) => {
+  const tokens = agents.map((a) => a.fcmToken).filter(Boolean);
+  if (tokens.length === 0) return;
+  const preview = String(messagePreview || "");
+  const results = await _sendMulticast(tokens, {
+    title: `Needs a person — ${tenantName}`,
+    body: `The AI handed this chat over: ${preview.length > 60 ? preview.substring(0, 57) + "..." : preview}`,
+  }, {
+    type: "ai_handoff",
+    conversationId: conversationId.toString(),
+    tenantName,
+  }, badgeCount);
+  results.forEach((r) => {
+    if (!r.ok) console.error(`[FCM] ai_handoff push failed for token ${r.token?.slice(0, 20)}...: ${r.error}`);
+  });
+};
+
+/**
  * Notify the assigned agent of a new visitor message.
  * Only sent if the agent is offline and has a registered FCM token.
  *
@@ -254,6 +275,7 @@ const sendAssignedPush = async (fcmToken, assignerName, subject, conversationId,
 
 module.exports = {
   sendNewConversationPush,
+  sendAiHandoffPush,
   sendNewMessagePush,
   sendAssignedPush,
 };

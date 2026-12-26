@@ -177,7 +177,7 @@ const assignConversation = async (req, res) => {
 
     const before = await Conversation.findOneAndUpdate(
       matchQuery,
-      { assignedAgentId: agentId, status: "open", aiHandled: false },
+      { assignedAgentId: agentId, status: "open", aiHandled: false, aiHandoffAt: null },
       { returnDocument: "before" }
     );
 
@@ -220,7 +220,7 @@ const assignToAi = async (req, res, tenantId, conversationId) => {
   }
   const before = await Conversation.findOneAndUpdate(
     { _id: conversationId, tenantId },
-    { assignedAgentId: null, status: "open", aiHandled: true },
+    { assignedAgentId: null, status: "open", aiHandled: true, aiHandoffAt: null },
     { returnDocument: "before" }
   );
   if (!before) return notFound(res, "Conversation not found"); // deleted between the lookup and the update
@@ -249,7 +249,7 @@ const closeConversation = async (req, res) => {
 
     const conversation = await Conversation.findOneAndUpdate(
       { _id: req.params.conversationId, tenantId, status: { $ne: "closed" } },
-      { status: "closed", closedAt: new Date(), aiHandled: false },
+      { status: "closed", closedAt: new Date(), aiHandled: false, aiHandoffAt: null },
       { returnDocument: "after" }
     );
 

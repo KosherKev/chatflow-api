@@ -138,7 +138,7 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
   const reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
   if (!reservation.ok) {
     creditNotices.notify(tenantId, 0);
-    if (aiMode) await handBack(io, convo, tenantId, { content, reason: "no_credits" });
+    await handBack(io, convo, tenantId, { content, reason: "no_credits" });
     return { handled: false, reason: "no_credits" };
   }
   creditNotices.notify(tenantId, reservation.balance);
@@ -162,14 +162,9 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
     // Never lose the visitor's message: show Helply's fallback text if reachable, else ours, and mark for a human.
     let text = null;
     if (r.status !== 401 && r.status !== 0) text = (await helply.getConfig(link)).data?.fallbackMessage || null;
-    if (aiMode) {
-      const res = await sendFallback(text);
-      await handBack(io, convo, tenantId, { content, reason: "helply_error" });
-      return res;
-    }
-    await Conversation.updateOne({ _id: convo._id }, { $set: { status: "pending" } });
-    io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending" });
-    return sendFallback(text);
+    const res = await sendFallback(text);
+    await handBack(io, convo, tenantId, { content, reason: "helply_error" });
+    return res;
   }
 
   const d = r.data || {};
@@ -184,27 +179,25 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
   const text = d.reply?.text ? String(d.reply.text).slice(0, 1000) : null;
   if (!text) {
     await refund(d.suppressed ? `suppressed: ${String(d.suppressed).slice(0, 40)}` : "no reply");
-    if (d.needsHuman) await (aiMode ? handBack(io, convo, tenantId, { content, reason: "needs_human" }) : routeToHuman(io, convo, tenantId));
+    if (d.needsHuman) await handBack(io, convo, tenantId, { content, reason: "needs_human" });
     return { handled: false, reason: d.suppressed || "no_reply" };
   }
 
   await postAiMessage({ io, convo, tenantId, content: text, kind: "answer" });
-  if (d.needsHuman) await (aiMode ? handBack(io, convo, tenantId, { content, reason: "needs_human" }) : routeToHuman(io, convo, tenantId));
+  if (d.needsHuman) await handBack(io, convo, tenantId, { content, reason: "needs_human" });
   return { handled: true, kind: "answer" };
 };
 
-const routeToHuman = async (io, convo, tenantId) => {
-  await Conversation.updateOne({ _id: convo._id, status: { $ne: "closed" } }, { $set: { status: "pending" } });
-  io.to(tenantRoom(String(tenantId))).emit("conversation:updated", { conversationId: convo._id, status: "pending", needsHuman: true });
-};
-
-// The AI agent couldn't (or can't) answer: give the chat back to people and, unlike
-// everything else the AI agent does, notify them. Idempotent: only the first call
-// that finds aiHandled still set sends the alert.
+// The AI could not (or will not) answer: give the chat to people and notify them, once.
+// Single entry point for EVERY AI -> person handoff (AI agent mode or not). The claim is one
+// atomic update: it succeeds while the AI agent still holds the chat (aiHandled) or no handoff
+// has been announced yet (aiHandoffAt null; cleared when a person replies/assigns, the chat is
+// closed or the AI agent is assigned again). Concurrent or repeated calls notify exactly once.
+// Deliberately separate from the new-message cooldown (lastAgentNotifiedAt), which must not hide it.
 const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {}) => {
   const flipped = await Conversation.findOneAndUpdate(
-    { _id: convo._id, aiHandled: true },
-    { $set: { aiHandled: false, status: "pending" } },
+    { _id: convo._id, status: { $ne: "closed" }, $or: [{ aiHandled: true }, { aiHandoffAt: null }] },
+    { $set: { aiHandled: false, status: "pending", aiHandoffAt: new Date() } },
     { returnDocument: "after" }
   );
   if (!flipped) return;
@@ -225,7 +218,7 @@ const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {})
       );
       const fcmAgents = agents.filter((a) => a.fcmTokens?.length).map((a) => ({ fcmToken: a.fcmTokens[a.fcmTokens.length - 1].token }));
       if (fcmAgents.length) {
-        fcmService.sendNewConversationPush(fcmAgents, name, preview, String(convo._id), await notificationBadge.getBadgeCount(tenantId));
+        fcmService.sendAiHandoffPush(fcmAgents, name, preview, String(convo._id), await notificationBadge.getBadgeCount(tenantId));
       }
     }
   } catch (e) {
@@ -254,6 +247,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
   const c = cfg();
   let lockHeld = false;
   let reservation = null;
+  let handoffCtx = null;
   const tenantId = property.tenantId;
   try {
     // ── free gates ──────────────────────────────────────────────────────────
@@ -289,6 +283,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     }
 
     if (isOnline) return { handled: false, reason: "agent_online" };
+    handoffCtx = { io, convo };
 
     // One AI run per conversation at a time (atomic lock; expires so a crash can't wedge it).
     const now = new Date();
@@ -326,11 +321,15 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
         if (!hadFallback && fresh.settings?.aiAutoReply?.fallbackMessage) {
           await postAiMessage({ io, convo, tenantId, content: fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
         }
-        await handBack(io, convo, tenantId, { content, reason: "cannot_answer" });
+        await handBack(io, convo, tenantId, { content, reason: wantsHuman(content) ? "visitor_asked_for_person" : "cannot_answer" });
         return { handled: true, kind: "fallback" };
       }
-      if (hadFallback) return { handled: false, reason: "fallback_already_sent" }; // say it once, then stay quiet
+      if (hadFallback) {
+        await handBack(io, convo, tenantId, { content, reason: wantsHuman(content) ? "visitor_asked_for_person" : "cannot_answer" });
+        return { handled: false, reason: "fallback_already_sent" }; // say it once, then stay quiet
+      }
       await postAiMessage({ io, convo, tenantId, content: fresh.settings.aiAutoReply.fallbackMessage, kind: "fallback" });
+      await handBack(io, convo, tenantId, { content, reason: wantsHuman(content) ? "visitor_asked_for_person" : "cannot_answer" });
       return { handled: true, kind: "fallback" };
     };
     if (!excerpts.length || wantsHuman(content)) return fallback();
@@ -340,7 +339,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     if (!reservation.ok) {
       reservation = null;
       creditNotices.notify(tenantId, 0); // fire and forget; never throws
-      if (aiMode) await handBack(io, convo, tenantId, { content, reason: "no_credits" });
+      await handBack(io, convo, tenantId, { content, reason: "no_credits" });
       return { handled: false, reason: "no_credits" };
     }
     creditNotices.notify(tenantId, reservation.balance);
@@ -373,6 +372,8 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
       try { await credits.refund(tenantId, reservation.reservationId, { note: `error: ${String(err.message).slice(0, 100)}` }); }
       catch (e) { console.error("ai credit refund failed:", e.message); }
     }
+    // The model failed or timed out: the visitor got nothing, so a person must pick this up.
+    if (handoffCtx) await handBack(handoffCtx.io, handoffCtx.convo, tenantId, { content, reason: "ai_error" }).catch(() => {});
     return { handled: false, reason: "error" };
   } finally {
     if (lockHeld) await Conversation.updateOne({ _id: conversationId }, { $set: { aiLockUntil: null } }).catch(() => {});
