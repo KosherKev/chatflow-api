@@ -253,7 +253,7 @@ const agentHandler = (io, socket) => {
           assignedAgentId: null,
         },
         { assignedAgentId: targetAgentId, status: "open", aiHandled: false },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       if (!convo) {
@@ -338,7 +338,7 @@ const agentHandler = (io, socket) => {
           convo = await Conversation.findOneAndUpdate(
             { _id: entityId, tenantId: socket.tenantId, status: { $in: fromStatuses } },
             { status: toStatus, closedAt: new Date(), aiHandled: false },
-            { new: true }
+            { returnDocument: "after" }
           );
           return { matchedCount: convo ? 1 : 0 };
         }

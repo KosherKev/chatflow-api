@@ -77,7 +77,7 @@ const setTenantPlan = async ({ tenantId, plan, planExpiresAt = null, source, act
   const tenant = await Tenant.findByIdAndUpdate(
     tenantId,
     { plan, planExpiresAt: expiry },
-    { new: true }
+    { returnDocument: "after" }
   ).select("plan planExpiresAt");
 
   const change = await PlanChange.create({

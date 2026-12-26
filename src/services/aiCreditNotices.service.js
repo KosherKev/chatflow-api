@@ -30,7 +30,7 @@ const notify = async (tenantId, balance, { sendNotice = emailService.sendAiCredi
     const claimed = await Tenant.findOneAndUpdate(
       { _id: tenantId, "billing.aiNoticeRank": { $lt: rank } },
       { $set: { "billing.aiNoticeRank": rank } },
-      { new: false }
+      { returnDocument: "before" }
     ).select("billing");
     if (!claimed) return { sent: false }; // already sent since the last top-up
 

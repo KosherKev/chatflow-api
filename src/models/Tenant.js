@@ -81,10 +81,9 @@ const tenantSchema = new mongoose.Schema(
 );
 
 // Hash password before saving
-tenantSchema.pre("save", async function (next) {
-  if (!this.isModified("password")) return next();
+tenantSchema.pre("save", async function () {
+  if (!this.isModified("password")) return;
   this.password = await bcrypt.hash(this.password, 12);
-  next();
 });
 
 // Instance method: compare passwords

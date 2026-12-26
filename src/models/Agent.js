@@ -113,10 +113,9 @@ const agentSchema = new mongoose.Schema(
 // Compound index: email must be unique per tenant
 agentSchema.index({ email: 1, tenantId: 1 }, { unique: true });
 
-agentSchema.pre("save", async function (next) {
-  if (!this.isModified("password") || !this.password) return next();
+agentSchema.pre("save", async function () {
+  if (!this.isModified("password") || !this.password) return;
   this.password = await bcrypt.hash(this.password, 12);
-  next();
 });
 
 agentSchema.methods.comparePassword = async function (candidatePassword) {
