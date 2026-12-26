@@ -69,7 +69,7 @@ const startReindex = async ({ property, fetchOptions = {}, limits = {}, renderer
       { _id: existing._id, $or: [{ status: { $ne: "indexing" } }, { indexStartedAt: { $lt: new Date(now.getTime() - STALE_MS) } }] },
       { $set: { status: "indexing", indexStartedAt: now, error: null, title: `Website: ${host}` },
         $push: { reindexAttempts: { $each: [now], $slice: -10 } } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!source) throw new KnowledgeError(409, "ALREADY_INDEXING", "Your website is already being indexed. Check back in a minute.");
   } else {

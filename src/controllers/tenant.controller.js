@@ -27,7 +27,7 @@ const updateProfile = async (req, res) => {
     const updates = {};
     if (name) updates.name = name;
 
-    const tenant = await Tenant.findByIdAndUpdate(req.tenant._id, updates, { new: true });
+    const tenant = await Tenant.findByIdAndUpdate(req.tenant._id, updates, { returnDocument: "after" });
     return success(res, { tenant: tenant.toSafeObject() }, "Profile updated successfully");
   } catch (err) {
     console.error("updateProfile error:", err);

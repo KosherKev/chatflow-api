@@ -205,7 +205,7 @@ const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {})
   const flipped = await Conversation.findOneAndUpdate(
     { _id: convo._id, aiHandled: true },
     { $set: { aiHandled: false, status: "pending" } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!flipped) return;
   io.to(tenantRoom(String(tenantId))).emit("conversation:updated", {

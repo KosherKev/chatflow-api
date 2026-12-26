@@ -125,7 +125,7 @@ const runExpiry = async ({ now = new Date(), sendNotice = emailService.sendPlanN
           $or: [{ "billing.reminderForExpiry": { $ne: tenant.planExpiresAt } }, { "billing.reminderRank": { $lt: rank } }],
         },
         { $set: { "billing.reminderForExpiry": tenant.planExpiresAt, "billing.reminderRank": rank } },
-        { new: false } // returns the pre-claim doc so a failed send can restore it
+        { returnDocument: "before" } // returns the pre-claim doc so a failed send can restore it
       ).select("billing");
       if (!claimed) continue; // already sent (or renewed meanwhile)
 

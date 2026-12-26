@@ -16,7 +16,7 @@ const reserve = async (tenantId, { ref = null } = {}) => {
   const t = await Tenant.findOneAndUpdate(
     { _id: tenantId, aiReplyCredits: { $gte: 1 } },
     { $inc: { aiReplyCredits: -1 } },
-    { new: true }
+    { returnDocument: "after" }
   ).select("aiReplyCredits");
   if (!t) return { ok: false };
   const row = await AiCreditLedger.create({ tenantId, delta: -1, reason: "reply", balanceAfter: t.aiReplyCredits, ref });
@@ -30,7 +30,7 @@ const refund = async (tenantId, reservationId, { note = null } = {}) => {
     { $set: { refundedAt: new Date() } }
   );
   if (!claimed) return false;
-  const t = await Tenant.findByIdAndUpdate(tenantId, { $inc: { aiReplyCredits: 1 } }, { new: true }).select("aiReplyCredits");
+  const t = await Tenant.findByIdAndUpdate(tenantId, { $inc: { aiReplyCredits: 1 } }, { returnDocument: "after" }).select("aiReplyCredits");
   await AiCreditLedger.create({
     tenantId, delta: 1, reason: "refund", balanceAfter: t.aiReplyCredits, ref: String(reservationId), note,
   });
@@ -60,7 +60,7 @@ const adjust = async (tenantId, amount, { reason, ref = null, actor = null, note
   if (amount > 0) {
     update.$set = { "billing.aiNoticeRank": 0, ...(reason === "purchase" && packSize ? { "billing.aiPackSize": packSize } : {}) };
   }
-  const t = await Tenant.findOneAndUpdate(filter, update, { new: true }).select("aiReplyCredits");
+  const t = await Tenant.findOneAndUpdate(filter, update, { returnDocument: "after" }).select("aiReplyCredits");
   if (!t) return { ok: false };
   try {
     await AiCreditLedger.create({ tenantId, delta: amount, reason, balanceAfter: t.aiReplyCredits, ref: ref == null ? null : String(ref), actor, note });
