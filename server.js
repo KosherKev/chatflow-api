@@ -155,4 +155,4 @@ httpServer.listen(PORT, () => {
   console.log(`⚡ Socket.IO ready`);
 });
 
-module.exports = { app, io };
+module.exports = { app, io, httpServer };

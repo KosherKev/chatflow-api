@@ -5,6 +5,7 @@
  * PROGRESS.md). Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const jwt = require("jsonwebtoken");
@@ -19,7 +20,7 @@ try {
 
 const TEST_PORT = 58743;
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-visitor-sec";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-visitor-sec";
@@ -296,7 +297,7 @@ test("a visitor token can't call agent/tenant routes, nor another property's vis
 // ─── 7. socket ─────────────────────────────────────────────────────────────
 
 const connect = (token, origin) => new Promise((resolve) => {
-  const s = SocketClient(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["polling"], reconnection: false, extraHeaders: origin ? { Origin: origin } : {} });
+  const s = SocketClient(`http://[::1]:${serverPort()}`, { auth: { token }, transports: ["polling"], reconnection: false, extraHeaders: origin ? { Origin: origin } : {} });
   s.on("connect", () => resolve({ s, ok: true }));
   s.on("connect_error", (e) => { s.close(); resolve({ ok: false, message: e.message }); });
 });

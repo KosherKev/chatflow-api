@@ -22,7 +22,7 @@ const INLET_KEY = "sk_live_test_inlet_key";
 const PRODUCT = "prd_chatflow_test";
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-inlet";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-inlet";

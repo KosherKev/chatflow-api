@@ -23,7 +23,7 @@ const TEST_PORT = 58765;
 const COLLECTOR_KEY = "sk_test_collector_key";
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-telemetry";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-telemetry";

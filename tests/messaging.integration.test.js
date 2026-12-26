@@ -20,6 +20,7 @@
  * Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -36,7 +37,7 @@ try {
 const TEST_PORT = 58734;
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-msg";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-msg";
@@ -225,7 +226,7 @@ test("F-01: an agent with the conversation open receives message:new exactly onc
     subject: "dedup test",
   });
 
-  const agentSocket = Client(`http://localhost:${TEST_PORT}`, {
+  const agentSocket = Client(`http://[::1]:${serverPort()}`, {
     auth: { token: tenantToken }, // tenant token — socket auth resolves the owner Agent
     transports: ["websocket"],
     reconnection: false,
@@ -288,7 +289,7 @@ test("agent:close closes an open conversation once; re-closing is a no-op (close
   const conversationId = String(convo._id);
 
   const connectAgent = (token) => new Promise((resolve, reject) => {
-    const s = Client(`http://localhost:${TEST_PORT}`, { auth: { token }, transports: ["websocket"], reconnection: false });
+    const s = Client(`http://[::1]:${serverPort()}`, { auth: { token }, transports: ["websocket"], reconnection: false });
     s.on("connect", () => resolve(s));
     s.on("connect_error", reject);
   });

@@ -4,6 +4,7 @@
  * real visitor:message socket wiring. No real LLM. Run with: npm test
  */
 const test = require("node:test");
+const { serverPort } = require("./helpers/serverPort");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -20,7 +21,7 @@ try {
 const TEST_PORT = 58743;
 
 process.env.NODE_ENV = "development";
-process.env.PORT = String(TEST_PORT);
+process.env.PORT = "0"; // ephemeral: fixed ports collided (see helpers/serverPort.js)
 process.env.CLIENT_URL = "http://allowed.example.test";
 process.env.JWT_ACCESS_SECRET = "test-access-secret-aireply";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret-aireply";
@@ -439,7 +440,7 @@ test("end to end over the real socket: the visitor gets the AI answer, and the s
   const w = await world({ balance: 2 });
   await M.Property().findByIdAndUpdate(w.property._id, { "settings.autoResponse": { enabled: true, message: "STATIC AUTO RESPONSE" } });
   const reg = await request(app).post("/api/v1/widget/visitor").send({ widgetId: w.widgetId });
-  const sock = SocketClient(`http://localhost:${TEST_PORT}`, { auth: { token: reg.body.data.visitorToken }, transports: ["websocket"], reconnection: false });
+  const sock = SocketClient(`http://[::1]:${serverPort()}`, { auth: { token: reg.body.data.visitorToken }, transports: ["websocket"], reconnection: false });
   const got = [];
   sock.on("message:new", (d) => got.push(d));
   await new Promise((res, rej) => { sock.on("connect", res); sock.on("connect_error", (e) => rej(new Error(e.message))); setTimeout(() => rej(new Error("connect timeout")), 5000); });
@@ -458,7 +459,7 @@ test("when the AI doesn't handle it (no credits), the static auto-response still
   const w = await world({ balance: 0 });
   await M.Property().findByIdAndUpdate(w.property._id, { "settings.autoResponse": { enabled: true, message: "STATIC AUTO RESPONSE" } });
   const reg = await request(app).post("/api/v1/widget/visitor").send({ widgetId: w.widgetId });
-  const sock = SocketClient(`http://localhost:${TEST_PORT}`, { auth: { token: reg.body.data.visitorToken }, transports: ["websocket"], reconnection: false });
+  const sock = SocketClient(`http://[::1]:${serverPort()}`, { auth: { token: reg.body.data.visitorToken }, transports: ["websocket"], reconnection: false });
   const got = [];
   sock.on("message:new", (d) => got.push(d));
   await new Promise((res, rej) => { sock.on("connect", res); sock.on("connect_error", (e) => rej(new Error(e.message))); setTimeout(() => rej(new Error("connect timeout")), 5000); });
