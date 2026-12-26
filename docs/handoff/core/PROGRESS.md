@@ -1,12 +1,17 @@
 # ChatFlow — Progress
 
-## Status as of 2026-12-14 (refreshed from git; read this first)
-- **API `main` = `4210233`** (2026-12-12), clean, no open PRs. Push to `main` auto-deploys to Render; whether Render has deployed `4210233` was not checked.
-- **Tenant (Flutter app) `main` = `f3d4b91`** (2026-12-10), as of the last fetch on 2026-12-10; anything merged after that is not reflected here.
-- **Tests:** `npm test` in `api` was **324/324 on 2026-12-10**. A rerun on 2026-12-14 (361 tests now) gave **356/361**, then **359/361** on a second run. The failures were different tests each time (`agent-scope` F-22 "rejects properties that aren't on the tenant's account", `internal-federation` "texify-link-established") and both died in test *setup*, with a registration call not returning a tenant (the log also shows `[Email] ... fetch failed` network errors; cause of the registration failure not confirmed). This matches the registration flake captured in the 2026-09-21/22 `FLAKE_CAPTURE_*.log` files. Not investigated further; treat as a known flake, not a regression. [rerun on a machine with network access to confirm]
-- **Last iOS build: 1.0.3, build 13** (2026-12-10). It predates tenant `5e5b915`, `2a6f0a6` and `f3d4b91`. Next build must be **14+** (hard-coded in `ios/Runner.xcodeproj/project.pbxproj`; `pubspec.yaml`'s `1.0.0+1` is overridden).
-- **Open list:** see "Next Steps" below. Sections dated 2026-09 further down (the 2026-09-23 handoff note, Status Snapshot rows marked as of 2026-09-21) are history.
-- Newer orientation doc: `../HANDOFF.md` (2026-12-14).
+## Status as of 2026-12-26 (read this first)
+Facts below come from `git log` and `gh pr list --state merged` on 2026-12-26 unless marked. Nothing was run against production for this update.
+- **API `main` = `f889c8c`** (PR #10 merge, 2026-12-26). Merged since the 2026-12-14 handoff: PR #5 sitemap, #6 render worker, #7 worker hardening, #8 Texify federation removal, #9 test flake fix, #10 npm audit triage, plus the new-address commit `ceed805`. Push to `main` auto-deploys to Render. Whether each deploy succeeded was not checked. [unverified]
+- **Tests:** PR #10 reports **375/375** passing (in-memory MongoDB), 2026-12-26. Not rerun for this doc update. The 2026-12-14 "random setup failure" flake is fixed (see the 2026-12-26 entries below).
+- **API address:** `https://chatflow.helplygh.online` (new Render account). The old `chatflow-api-280q.onrender.com` is going away.
+- **JS render worker:** built, separate free Render service, **proved live 2026-12-26** (details below). Flag `RENDER_WORKER_ENABLED`; whether it is currently `true` on the API service was not checked. [unverified]
+- **Tenant (Flutter app):** `chatflow_tenant` PR #4 "bump build number to 14" merged 2026-12-14 (verified in `gh`). **Build 15** points at the new host and is on TestFlight and was sent over the air, per the session that started this update; no git record of it was found in the merged PR list, so treat as [unverified here]. Next build must be **16+** (number is hard-coded in `ios/Runner.xcodeproj/project.pbxproj`).
+- **Open list:** see "Next Steps". Sections dated 2026-09 further down are history.
+- Orientation doc: `../HANDOFF.md`.
+
+## Earlier status as of 2026-12-14 (history)
+- API `main` was `4210233`; tests 324/324 on 2026-12-10, then 356/361 and 359/361 on 2026-12-14 with different failing tests each run, all dying in setup (root cause found 2026-12-26, see below). Last iOS build then was 1.0.3 build 13.
 
 ## Handoff — 2026-09-23 (historical)
 Push notifications and the Conduit test charge are confirmed working on Kevin's real device/account. Agent property-scope UI, widget customization UI (F-19), assign-sheet feedback and live inbox previews are built (tenant `648ef48`). The Texify web-portal integration (inbox/agents/properties/billing) AND bidirectional account federation (real ChatFlow passwords, "sign in with ChatFlow" on Texify, org-roster mirroring) are built, live-verified, and **pushed to `main` in all three repos** — but **not yet deployed/configured**: set `TEXIFY_API_URL` on ChatFlow's host and add the Texify frontend's origin to ChatFlow's `CLIENT_URL` before any of this works in production. See the two 2026-09-23 changelog entries for full detail and what each live run caught.
@@ -79,14 +84,15 @@ Single source of truth for cross-repo project state. ChatFlow is a monorepo *fol
 
 ## Next Steps
 
-**Open as of 2026-12-14** (the 2026-09 Pass 2 checklist and the "Later passes" list that used to be here are preserved under "Historical Next Steps (2026-09)" below):
-1. **Build 14** of the Flutter app to TestFlight and over the air (ota-ship on the Mac mini). Includes inbox fixes `5e5b915`/`2a6f0a6` and the allowed-domains editor `f3d4b91`. Set a build number of 14 or higher in `project.pbxproj`. Mac mini disk was 98% full (about 10 GB free) on 2026-12-10; free space first.
-2. **Triage the 28 `npm audit` findings** (2 low, 13 moderate, 11 high, 2 critical as of 2026-09-21; not re-counted since).
-3. **Website indexer: sitemap + JavaScript rendering.** Kevin approved this. Today the indexer reads raw HTML only, follows links from the home page (depth 2, 30 pages, same host), checks robots.txt and ignores `sitemap.xml`, so a JavaScript single-page app (e.g. the FYP frontend) may index as almost empty. Not started.
-4. **Texify "Sign in with ChatFlow" fix: deploy.** Disabled locally in Texify (`CHATFLOW_LOGIN_ENABLED` must be `true` to enable) but uncommitted and not deployed per the Texify session of 2026-12-10, so production may still be exposed. Kevin's call to commit and deploy; past abuse of that route was not checked.
-5. **Later passes, never started:** in-app notification center (old Pass 7), a published integration package, Texify integration beyond account linking.
-6. **Unverified items to close:** the Helply replies poller, discard rule and typing keep-alive have only run against a fake Helply (not a real Helply or a real browser); the FYP widget wrapper fix (stop deleting `cf_vt_`, inject once, no placeholder name) was prompted but whether it was applied is unknown; the 2026-09 Render settings (`TEXIFY_API_URL`, `INLET_*`, Conduit keys, `BILLING_PRICES_PESEWAS`, `NOTIFY_COOLDOWN_MS` not `0`) have not been rechecked.
-7. **Convention check:** old convention 3 ("`property.g.dart` is manually maintained, re-apply the nullable patch for `operatingHours`/`autoResponse`") looks outdated: on 2026-12-10 `build_runner` regenerated it and the diff only added `allowedDomains`. **Unconfirmed**; ask Kevin before dropping it.
+**Open as of 2026-12-26** (the 2026-12-14 list is replaced; 2026-09 lists are under "Historical Next Steps (2026-09)"):
+1. **Mongoose 9 upgrade** (last critical `npm audit` group): in progress as its own PR. Not merged as of this update. [unverified beyond the brief]
+2. **Remaining audit findings** (20 of 49): `firebase-admin` major, `nodemon` (dev only), `cheerio` chain (accepted, no fix exists). See `docs/npm-audit-triage-2026-12-26.md`.
+3. **Render settings after the move** (outside the repo): `APP_URL` = `https://chatflow.helplygh.online`; re-point cron-job.org jobs and the Conduit product's webhook URL; update widget snippets already pasted on customer sites; delete `INTERNAL_API_SECRET` from Render (done per the brief; `TEXIFY_API_URL` was never set). `CLIENT_URL` must stay non-empty (see entry below). Status of each was not checked. [unverified]
+4. **Render worker on the API:** confirm `RENDER_WORKER_URL`, `RENDER_WORKER_SECRET` and `RENDER_WORKER_ENABLED=true` are set on the API service, then index a Pro test property. [unverified]
+5. **Optional cleanup:** `scripts/unset-texify-linked.js` (dry run by default) to drop leftover `texifyLinked` fields.
+6. **Later passes, never started:** in-app notification center, a published integration package.
+7. **Unverified items still open:** the Helply replies poller, discard rule and typing keep-alive have only run against a fake Helply; the FYP widget wrapper fix (stop deleting `cf_vt_`, inject once, no placeholder name) was prompted but whether it was applied is unknown; the 2026-09 Render settings (`INLET_*`, Conduit keys, `BILLING_PRICES_PESEWAS`, `NOTIFY_COOLDOWN_MS` not `0`).
+8. **Convention 3 retired** (decided 2026-12-26, see entry below): nothing to do.
 
 ## Historical Next Steps (2026-09)
 
@@ -463,7 +469,29 @@ From `git log` only: Helply error codes are parsed and each conversation's event
 **Removed:** all of `/api/v1/internal/*` (federated-token, provision-tenant, verify-credentials, agents-for-tenant, texify-link-established), `POST /auth/sso-exchange`, the roster push to Texify, `Tenant.texifyLinked`, and the `INTERNAL_API_SECRET` and `TEXIFY_API_URL` variables. Older entries above that describe these are history.
 **Left for Kevin:** delete `INTERNAL_API_SECRET` and `TEXIFY_API_URL` from Render after deploy; optionally run `scripts/unset-texify-linked.js` (dry run by default).
 
-### 2026-12-26 — API address moves to `chatflow.helplygh.online` (api + tenant branch `fix/chatflow-subdomain`, not pushed)
+### 2026-12-26 — API address moves to `chatflow.helplygh.online` (API change merged in `ceed805`; tenant side see build 15)
 **Why:** ChatFlow and Helply moved to a different Render account (free hours ran out), so `chatflow-api-280q.onrender.com` goes away.
 **What:** New host in `public/widget/test.html`, `docs/handoff/HANDOFF.md` and the app's default host (`tenant/lib/main.dart`). Dated entries and legacy docs keep the old address.
 **Do not merge or deploy until the new domain answers.** Outside the repo: set `APP_URL` on Render to `https://chatflow.helplygh.online` (snippets and email links use it), re-point the cron-job.org jobs and the Conduit product's webhook URL, and update snippets already pasted on customer sites.
+
+### 2026-12-26 — Update since the 2026-12-14 handoff
+Written from `git log` and merged PRs. Anything not in git is marked [unverified].
+
+**Sitemap support in the site indexer (PR #5, merged 2026-12-18).** The indexer reads `Sitemap:` lines from robots.txt plus `/sitemap.xml` and follows sitemap indexes. Same host only, through the SSRF guard. Caps: 5 sitemap files, index depth 2, 500 URLs, then the usual 30-page and 30 s budgets. `.xml.gz` is not read. Design note: `docs/indexer-design.md`.
+
+**JavaScript render worker (PR #6, merged 2026-12-18).** Pages that are empty without JavaScript (single-page apps such as the FYP frontend) are rendered by a separate Chromium service in `render-worker/` (own Dockerfile, no database credentials), on its own free Render service. Off by default, Pro only, capped. On the API: `RENDER_WORKER_ENABLED` (must be `true`), `RENDER_WORKER_URL`, `RENDER_WORKER_SECRET` (same value as on the worker; 16+ characters). The flag stays off unless URL and secret are also set.
+**Live proof, 2026-12-26** (figures from the session that ran it; not re-measured here [unverified]): cold start about 26 s, a render about 12.5 s, 71 MB memory. The worker redeploys when `main` changes.
+
+**Worker hardening (PR #7, merged 2026-12-25).** Slimmer image (Chromium only, tini, non-root, 128 MB Node heap), relaunch after Chromium disconnects or crashes, launch cap, Chromium warmed at boot, graceful shutdown, `HEAD /health`, robots check inside the time budget, budget 20 s under the API's 30 s client timeout, host-only log lines, first-deploy checklist in `render-worker/README.md`.
+
+**Texify federation removed (PR #8, merged 2026-12-25).** Removed `/api/v1/internal/*`, `POST /auth/sso-exchange`, the roster push, `Tenant.texifyLinked` and the related variables. `INTERNAL_API_SECRET` was deleted from Render; `TEXIFY_API_URL` was never set. Texify and Chatflow are fully separate (decided 2026-12-11; the Texify cleanup finished 2026-12-26). This also settles the old "Sign in with ChatFlow" exposure: that feature no longer exists on the API side.
+
+**Test flake root cause and fix (PR #9, merged 2026-12-26).** supertest connected to `127.0.0.1`, where another local server could answer, so a registration call sometimes did not return a tenant. Tests now target `[::1]` with `PORT=0`. This explains the 2026-09 and 2026-12-14 random setup failures.
+
+**npm audit triage (PR #10, merged 2026-12-26).** 49 findings (5 critical, 25 high, 18 moderate, 1 low) down to 20 (2 critical, 8 high, 10 moderate) with `npm audit fix`, no `--force`; the old "28" figure was stale. `render-worker/` has 0 findings. Mongoose 9 (last critical) is in progress as its own PR. `cheerio` chain accepted (no fix exists); `nodemon` is dev only. Details: `docs/npm-audit-triage-2026-12-26.md`.
+
+**New API home.** The API moved to a new Render account and is at `https://chatflow.helplygh.online`. API env: `CLIENT_URL` still holds the Texify accounts origin and **must not be empty**, because the API refuses to start in production without it.
+
+**Tenant app.** Build 14 (PR #4 in `chatflow_tenant`, merged 2026-12-14). Build 15 points at the new host, on TestFlight and sent over the air [unverified here; not in the merged PR list].
+
+**Convention 3 retired (decided 2026-12-26).** The rule that `property.g.dart` needs a manual nullable patch is dropped. `build_runner` may be run normally. (Evidence: the 2026-12-10 regeneration only added `allowedDomains`.)
