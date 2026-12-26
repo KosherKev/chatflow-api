@@ -10,7 +10,7 @@ const { parseRobotsSitemaps, discoverSitemapUrls } = require("./sitemap");
 const { parseRobots, robotsAllows } = require("./robots");
 
 // maxCharsPerPage keeps one huge page from consuming a property's whole chunk budget (~20 kB ≈ 10 chunks).
-const LIMITS = { maxPages: 30, maxDepth: 2, totalMs: 30000, maxBytes: DEFAULTS.maxBytes, minTextChars: 40, maxCharsPerPage: 20000 };
+const LIMITS = { maxPages: 30, maxDepth: 2, totalMs: 30000, hardCeilingExtraMs: 90000, maxBytes: DEFAULTS.maxBytes, minTextChars: 40, maxCharsPerPage: 20000 };
 const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|ico|bmp|zip|gz|tar|rar|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|doc|docx|xls|xlsx|ppt|pptx|exe|dmg|apk)$/i;
 
 // ─── extraction ──────────────────────────────────────────────────────────────
@@ -64,9 +64,14 @@ const decode = (buf, headers) => {
  *   static HTML has almost no text; pages with content are never rendered. Any render failure falls back to the static result.
  * @returns {{ pages:{url,title,text}[], skipped:{url,reason}[], truncated:boolean, startUrl:string }}
  */
-const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = null } = {}) => {
+const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = null, clock = Date.now } = {}) => {
   const L = { ...LIMITS, ...limits };
-  const started = Date.now();
+  const started = clock();
+  // The render worker's wake-up (free tier cold start) is excluded from the crawl budget: it is waiting, not crawling.
+  // The reserve and budget checks use elapsed() (wall time minus waking); the hard ceiling uses wall time, so nothing runs unbounded.
+  let excludedMs = 0;
+  const elapsed = () => clock() - started - excludedMs;
+  const hardCeilingMs = L.totalMs + L.hardCeilingExtraMs;
   const get = (u) => safeGet(u, { ...fetchOptions, maxBytes: L.maxBytes });
 
   // Start URL: try https, then http if the site isn't reachable over https.
@@ -114,7 +119,8 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
 
   while (queue.length) {
     if (pages.length >= L.maxPages) { truncated = true; break; }
-    if (Date.now() - started > L.totalMs) { truncated = true; break; }
+    if (clock() - started > hardCeilingMs) { truncated = true; console.warn(`[indexer] hard time ceiling reached (${hardCeilingMs} ms wall), stopping crawl`); break; }
+    if (elapsed() > L.totalMs) { truncated = true; break; }
     const { url, depth, res: preloaded } = queue.shift();
     try {
       const res = preloaded || (await get(url));
@@ -123,10 +129,20 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
       let extracted = extractPage(decode(res.body, res.headers), res.url);
       let renderNote = "";
       if (renderer && extracted.text.length < renderer.minTextChars) {
-        if (Date.now() - started > L.totalMs - 15000) renderNote = " (out of time to render it)";
+        if (elapsed() > L.totalMs - 15000) renderNote = " (out of time to render it)";
         else if (!renderer.canRender()) renderNote = renderer.lastError ? ` (render unavailable: ${renderer.lastError})` : " (render limit reached)";
         else {
           try {
+            // First page that really needs rendering: wake the worker now (never for server-rendered sites), off the budget clock.
+            if (typeof renderer.wake === "function" && !(renderer.isWarm && renderer.isWarm())) {
+              const w0 = clock();
+              try { await renderer.wake(); }
+              finally {
+                const waited = clock() - w0;
+                excludedMs += waited;
+                console.log(`[indexer] render worker wake ms=${waited} excluded from budget`);
+              }
+            }
             const rr = await renderer.render(res.url);
             const finalUrl = new URL(rr.finalUrl);
             if (!sameHost(base, finalUrl)) throw new FetchError("The rendered page left the site", "CROSS_HOST_REDIRECT");

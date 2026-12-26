@@ -52,7 +52,7 @@ or move the worker to a paid plan with more RAM (Starter is 512 MB too; Standard
 discards a page anyway) is it sent to the worker; pages with content are never rendered. Links found in the rendered DOM are followed
 under the normal depth/page/host rules; sitemap routes are rendered the same way.
 
-**Free-tier behaviour.** First render in a crawl wakes the worker by polling `/health` (up to `RENDER_WAKE_TIMEOUT_MS`, 75 s). If it
+**Free-tier behaviour.** First render in a crawl wakes the worker by polling `/health` (up to `RENDER_WAKE_TIMEOUT_MS`, 60 s; the wake happens lazily on the first page whose static HTML is empty, so server-rendered sites never wake it, and the wait is excluded from the crawl budget and render reserve and logged as `[indexer] render worker wake ms=… excluded from budget`). If it
 doesn't wake, or fails twice, or rejects our secret, rendering is switched off for the rest of that crawl and the static result is
 used (skip reason: "needs JavaScript; render failed ..."). A worker outage never fails an index that static crawling can complete.
 One page at a time, queue of 3 then 503, 20 s page / 28 s hard timeout, one reused browser recycled every 20 pages and after a timeout,
@@ -67,7 +67,7 @@ the container has no database credentials and only one secret, and its network i
 **Gating and caps (all env, defaults conservative).** Off unless `RENDER_WORKER_ENABLED=true` plus URL and secret. Only reachable from the
 Pro-gated re-index route. `RENDER_DAILY_PAGES_PER_TENANT=40` rendered pages per rolling 24 h, shared across a tenant's properties
 (stored as `renderUsage` on the site source; concurrent crawls can overshoot by one crawl's allowance), `RENDER_MAX_PAGES_PER_CRAWL=12`.
-Page cap stays 30; crawl time budget is 120 s when rendering is on, 30 s otherwise.
+Page cap stays 30; crawl time budget is 120 s when rendering is on, 30 s otherwise (worker wake-up not counted), with a hard wall-time ceiling of budget + 90 s.
 
 Not done / limits: sitemap `.xml.gz` stays unsupported and the 500-URL cap stays (Kevin's call). The real Chromium path (`render-worker/src/index.js`
 launch flags, Dockerfile) has NOT been run end to end; everything around it is tested with a fake browser and a fake worker.

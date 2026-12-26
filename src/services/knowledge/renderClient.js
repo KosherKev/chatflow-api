@@ -27,7 +27,7 @@ const renderConfig = (env = process.env) => ({
   dailyPagesPerTenant: num(env.RENDER_DAILY_PAGES_PER_TENANT, 40),
   maxPagesPerCrawl: num(env.RENDER_MAX_PAGES_PER_CRAWL, 12),
   minTextChars: num(env.RENDER_MIN_TEXT_CHARS, 40),   // static text shorter than this = "empty" (the crawler drops such pages anyway), worth rendering
-  wakeTimeoutMs: num(env.RENDER_WAKE_TIMEOUT_MS, 75000),
+  wakeTimeoutMs: num(env.RENDER_WAKE_TIMEOUT_MS, 60000),
   pageTimeoutMs: num(env.RENDER_PAGE_TIMEOUT_MS, 30000),
   crawlBudgetMs: num(env.RENDER_CRAWL_BUDGET_MS, 120000),
 });
@@ -40,7 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 const createRenderer = (o) => {
   const f = o.fetchImpl || fetch;
-  const wakeTimeoutMs = o.wakeTimeoutMs ?? 75000;
+  const wakeTimeoutMs = o.wakeTimeoutMs ?? 60000;
   const pageTimeoutMs = o.pageTimeoutMs ?? 30000;
   const retryDelayMs = o.retryDelayMs ?? 2000;
   const pollMs = o.pollMs ?? 3000;
@@ -61,6 +61,10 @@ const createRenderer = (o) => {
       await sleep(pollMs);
     }
   };
+
+  // Public so the crawler can wake the worker lazily and keep that wait off its clock. Throws RenderError (and disables the renderer) on timeout.
+  r.wake = wake;
+  r.isWarm = () => state.warm;
 
   r.canRender = () => !state.dead && stats.attempted < (o.maxPages ?? 12);
 

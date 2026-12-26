@@ -654,3 +654,71 @@ test("re-index with a renderer: indexes the JS-only page, records usage, mention
     assert.ok(s.pagesIndexed >= 4);
   } finally { await dead.close(); }
 });
+
+// ─── lazy render-worker wake, excluded from the crawl clock (fake clock + fake worker) ───
+
+/** A fake clock plus a fake renderer: waking and rendering advance the clock by set amounts; no real waiting. */
+const fakeClockRig = ({ wakeMs = 26000, renderMs = 12500, wakeFails = false, minTextChars = 40 } = {}) => {
+  let now = 1_000_000;
+  const clock = () => now;
+  const calls = { wake: 0, render: [] };
+  let warm = false, dead = false;
+  const renderer = {
+    minTextChars, stats: { attempted: 0, rendered: 0 }, lastError: null,
+    isWarm: () => warm,
+    canRender: () => !dead,
+    wake: async () => {
+      calls.wake++; now += wakeMs;
+      if (wakeFails) { dead = true; renderer.lastError = "The render service didn't wake up in time"; throw new Error(renderer.lastError); }
+      warm = true;
+    },
+    render: async (url) => {
+      calls.render.push(new URL(url).pathname); renderer.stats.attempted++; now += renderMs; renderer.stats.rendered++;
+      return { html: rendered(`Page ${calls.render.length}`), finalUrl: url };
+    },
+  };
+  return { clock, renderer, calls, advance: (ms) => { now += ms; } };
+};
+
+test("lazy wake: cold worker (26 s) is excluded from the budget, so several rendered pages all succeed", async () => {
+  const { crawlSite } = crawler();
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/app/a`, `${domain()}/app/b`, `${domain()}/app/c`) };
+  const rig = fakeClockRig({ wakeMs: 26000, renderMs: 20000 });
+  // Budget 60 s, 15 s reserve: without exclusion the second page would start at 46 s (> 45 s) and be skipped; with it, it starts at 20 s.
+  const r = await crawlSite(domain(), { fetchOptions: local(), renderer: rig.renderer, clock: rig.clock, limits: { totalMs: 60000 } });
+  assert.equal(rig.calls.wake, 1, "woken exactly once");
+  assert.equal(rig.calls.render.length, 2, "both JS-only pages (/js-only and the /app/faq it links to) rendered");
+  assert.equal(r.rendered, rig.calls.render.length);
+  assert.ok(r.skipped.every((s) => !/out of time/.test(s.reason)), "no page skipped for budget");
+});
+
+test("lazy wake: a worker that never wakes falls back to static HTML without failing the crawl", async () => {
+  const { crawlSite } = crawler();
+  const rig = fakeClockRig({ wakeFails: true, wakeMs: 60000 });
+  const r = await crawlSite(domain(), { fetchOptions: local(), renderer: rig.renderer, clock: rig.clock, limits: { totalMs: 60000 } });
+  assert.equal(rig.calls.wake, 1, "one wake attempt, then rendering is off for the crawl");
+  assert.equal(rig.calls.render.length, 0);
+  assert.equal(r.rendered, 0);
+  assert.ok(r.pages.length >= 3, "static pages still indexed");
+  assert.ok(r.skipped.some((s) => /needs JavaScript|render unavailable/.test(s.reason)));
+});
+
+test("lazy wake: a server-rendered site never touches the worker", async () => {
+  const { crawlSite } = crawler();
+  const rig = fakeClockRig();
+  // Limit to pages that have static text by capping on a crawl of the about page only.
+  const r = await crawlSite(`${domain()}/about`, { fetchOptions: local(), renderer: rig.renderer, clock: rig.clock, limits: { maxDepth: 0 } });
+  assert.equal(rig.calls.wake, 0, "worker never woken");
+  assert.equal(rig.calls.render.length, 0);
+  assert.ok(r.pages.length >= 1);
+});
+
+test("hard ceiling: wall time (including the excluded wake) cannot exceed budget + 90 s", async () => {
+  const { crawlSite } = crawler();
+  site.state.sitemaps["/sitemap.xml"] = { body: urlset(`${domain()}/app/a`, `${domain()}/app/b`, `${domain()}/app/c`) };
+  // Wake takes 100 s (excluded), each render 50 s: budget clock stays low but wall passes 60 + 90 = 150 s after a couple of pages.
+  const rig = fakeClockRig({ wakeMs: 100000, renderMs: 50000 });
+  const r = await crawlSite(domain(), { fetchOptions: local(), renderer: rig.renderer, clock: rig.clock, limits: { totalMs: 60000 } });
+  assert.equal(r.truncated, true);
+  assert.ok(rig.calls.render.length <= 2, `stopped by the ceiling (rendered ${rig.calls.render.length})`);
+});
