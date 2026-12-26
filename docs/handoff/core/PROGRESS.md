@@ -462,3 +462,8 @@ From `git log` only: Helply error codes are parsed and each conversation's event
 **Decision (Kevin, 2026-12-11):** Texify and ChatFlow stay separate products with no shared identity. Texify removed its side and its `CHATFLOW_*` variables on 2026-12-25.
 **Removed:** all of `/api/v1/internal/*` (federated-token, provision-tenant, verify-credentials, agents-for-tenant, texify-link-established), `POST /auth/sso-exchange`, the roster push to Texify, `Tenant.texifyLinked`, and the `INTERNAL_API_SECRET` and `TEXIFY_API_URL` variables. Older entries above that describe these are history.
 **Left for Kevin:** delete `INTERNAL_API_SECRET` and `TEXIFY_API_URL` from Render after deploy; optionally run `scripts/unset-texify-linked.js` (dry run by default).
+
+### 2026-12-26 — API address moves to `chatflow.helplygh.online` (api + tenant branch `fix/chatflow-subdomain`, not pushed)
+**Why:** ChatFlow and Helply moved to a different Render account (free hours ran out), so `chatflow-api-280q.onrender.com` goes away.
+**What:** New host in `public/widget/test.html`, `docs/handoff/HANDOFF.md` and the app's default host (`tenant/lib/main.dart`). Dated entries and legacy docs keep the old address.
+**Do not merge or deploy until the new domain answers.** Outside the repo: set `APP_URL` on Render to `https://chatflow.helplygh.online` (snippets and email links use it), re-point the cron-job.org jobs and the Conduit product's webhook URL, and update snippets already pasted on customer sites.

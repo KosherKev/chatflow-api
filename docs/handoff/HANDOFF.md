@@ -62,9 +62,9 @@ Copied word for word.
 |---|---|---|
 | API repo | `KosherKev/chatflow-api`, `origin` https://github.com/KosherKev/chatflow-api.git, default branch `main` | Push to `main` auto-deploys to Render. [D PROGRESS.md; V that origin/HEAD is not set locally] |
 | App repo | `KosherKev/chatflow_tenant`, `origin` https://github.com/KosherKev/chatflow_tenant.git, default branch `main` | Flutter. Not auto-deployed; shipped as iOS builds. |
-| Production API | https://chatflow-api-280q.onrender.com | Serves the REST API, Socket.IO and the widget script `/widget/chatflow.js`. [D legacy HANDOFF] |
+| Production API | https://chatflow.helplygh.online | Serves the REST API, Socket.IO and the widget script `/widget/chatflow.js`. [D legacy HANDOFF] |
 | Database | MongoDB Atlas, database `chatflow` | Production. `api/.env` points at it, so any script run from `api/` hits production. [V] |
-| Widget embed | `<script src="https://chatflow-api-280q.onrender.com/widget/chatflow.js">` with `ChatFlowConfig` | FYP embeds it through its own wrapper `ChatWidget.tsx` in `fyp-management-system`. |
+| Widget embed | `<script src="https://chatflow.helplygh.online/widget/chatflow.js">` with `ChatFlowConfig` | FYP embeds it through its own wrapper `ChatWidget.tsx` in `fyp-management-system`. |
 | iOS builds | Mac mini (`ssh macmini`): `~/dev/ota-ship` for over-the-air installs; App Store Connect API key in `~/.ota-ship/asc.env` | Kevin's rule: build iOS only on the Mac mini. |
 | Mac mini disk | 98% full, about 10 GB free on 2026-12-10 [D, this record] | Free space before the next iOS build. |
 | Related repos (not part of this handoff) | Helply (`~/Documents/GitHub/helply`, AI product linked per property), Texify (`~/Documents/GitHub/Texify`, web portal that embeds Chatflow), `central-logging-service` (LogPulse), `bevin-core` (shared `@bevingh/*` packages), Conduit (payments) | Helply docs about Chatflow: `helply/docs/CHATFLOW_INTEGRATION.md` and `CHATFLOW_RECON.md`. Not copied here. |
