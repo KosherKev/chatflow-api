@@ -1,7 +1,6 @@
 /**
- * Shared email normalisation. NOT yet wired into any request path (see
- * docs/design/EMAIL_HARDENING.md): today every route uses express-validator's
- * `.normalizeEmail()`, whose defaults differ from this on purpose.
+ * Shared email normalisation (see docs/design/EMAIL_HARDENING.md). Replaces express-validator's
+ * `.normalizeEmail()`, whose defaults rewrite non-Gmail addresses.
  *
  *   canonicalEmail(raw)  the key two addresses are compared by: trimmed, lower-cased and, for
  *                        Gmail only, with dots and `+tag` removed and googlemail.com -> gmail.com.
@@ -57,4 +56,27 @@ function maskEmail(raw) {
   return `${p.local[0]}***@${p.domain[0]}***${tld}`;
 }
 
-module.exports = { storedEmail, canonicalEmail, legacyNormalize, maskEmail };
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Mongo filter for "the account(s) this address refers to", usable before/without an `emailKey`
+ * column. Matches the address as typed (lower-cased), the canonical key, and, for Gmail, any dotted / +tagged / googlemail spelling of the same
+ * mailbox. So every row stored under any past rule is still found. Never matches a different
+ * mailbox on a non-Gmail provider (Yahoo "john-smith" stays distinct from "john").
+ * Returns null for an invalid address (callers treat that as "no account").
+ */
+function emailFilter(raw) {
+  const stored = storedEmail(raw);
+  const key = canonicalEmail(raw);
+  if (!stored || !key) return null;
+  const exact = [...new Set([stored, key])];
+  const clauses = [{ email: { $in: exact } }];
+  if (key.endsWith("@gmail.com")) {
+    const local = key.slice(0, -"@gmail.com".length);
+    const body = [...local].map(escapeRe).join("\\.*");
+    clauses.push({ email: { $regex: `^${body}(\\+[^@]*)?@(gmail|googlemail)\\.com$` } });
+  }
+  return clauses.length === 1 ? clauses[0] : { $or: clauses };
+}
+
+module.exports = { storedEmail, canonicalEmail, legacyNormalize, maskEmail, emailFilter };

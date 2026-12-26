@@ -11,6 +11,25 @@ const {
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
 const { tagUser } = require("../services/telemetry.service");
+const { emailFilter } = require("../utils/email");
+const mongoose = require("mongoose");
+
+// Agent lookup that never guesses: the same address can be an agent of several tenants, so a
+// tenant hint (`tenantId` in the body) is required once more than one non-owner agent matches.
+// Returns { agent } | { ambiguous: true } | {} (none).
+const findAgentForEmail = async (filter, tenantId, selectExtra = "") => {
+  const q = { $and: [filter, { role: { $ne: "owner" } }] };
+  if (tenantId) {
+    if (!mongoose.isValidObjectId(tenantId)) return {};
+    q.$and.push({ tenantId });
+  }
+  const agents = await Agent.find(q).select(selectExtra).limit(2);
+  if (agents.length > 1) return { ambiguous: true };
+  return agents.length ? { agent: agents[0] } : {};
+};
+
+const AMBIGUOUS_MSG =
+  "This email is an agent on more than one workspace. Include the workspace id as tenantId to choose which one.";
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
@@ -33,7 +52,9 @@ const register = async (req, res) => {
     const { name, email, password } = req.body;
 
     // Check if tenant already exists
-    const existing = await Tenant.findOne({ email });
+    const filter = emailFilter(email);
+    if (!filter) return badRequest(res, "Valid email is required");
+    const existing = await Tenant.findOne(filter);
     if (existing) {
       return badRequest(res, "An account with this email already exists");
     }
@@ -77,10 +98,13 @@ const login = async (req, res) => {
       return badRequest(res, "Validation failed", errors.array());
     }
 
-    const { email, password } = req.body;
+    const { email, password, loginAs, tenantId: tenantHint } = req.body;
+    const filter = emailFilter(email);
+    if (!filter) return unauthorized(res, "Invalid email or password");
+    const asAgent = loginAs === "agent";
 
-    // First try to find a tenant (owner login)
-    let tenant = await Tenant.findOne({ email }).select("+password +tokenVersion");
+    // First try to find a tenant (owner login), unless the caller asked for the agent account
+    let tenant = asAgent ? null : await Tenant.findOne(filter).select("+password +tokenVersion");
 
     if (tenant) {
       if (!tenant.isActive) {
@@ -88,6 +112,12 @@ const login = async (req, res) => {
       }
       const isMatch = await tenant.comparePassword(password);
       if (!isMatch) {
+        // The owner account answers first. Do not leave an invited agent with this address
+        // guessing why their password fails: say that an agent sign-in exists.
+        const alsoAgent = await Agent.exists({ $and: [filter, { role: { $ne: "owner" }, status: "active", password: { $ne: null } }] });
+        if (alsoAgent) {
+          return unauthorized(res, "Invalid email or password. If you were invited as an agent, sign in as an agent (loginAs: \"agent\", plus tenantId if you belong to several workspaces).");
+        }
         return unauthorized(res, "Invalid email or password");
       }
 
@@ -103,7 +133,9 @@ const login = async (req, res) => {
     }
 
     // Try agent login
-    const agent = await Agent.findOne({ email }).select("+password +tokenVersion");
+    const found = await findAgentForEmail(filter, tenantHint, "+password +tokenVersion");
+    if (found.ambiguous) return badRequest(res, AMBIGUOUS_MSG);
+    const agent = found.agent;
     if (!agent) {
       return unauthorized(res, "Invalid email or password");
     }
@@ -211,14 +243,20 @@ const forgotPassword = async (req, res) => {
       return badRequest(res, "Validation failed", errors.array());
     }
 
-    const { email } = req.body;
+    const { email, loginAs, tenantId: tenantHint } = req.body;
+    const filter = emailFilter(email);
+    const generic = "If an account with that email exists, a reset link has been sent";
+    if (!filter) return success(res, {}, generic);
 
-    // Check tenant first, then agent
-    let user = await Tenant.findOne({ email });
+    // Owner account first (as before) unless the caller asks for the agent account; an agent
+    // address shared by several workspaces needs a tenant hint instead of a guess.
+    let user = loginAs === "agent" ? null : await Tenant.findOne(filter);
     let userType = "tenant";
 
     if (!user) {
-      user = await Agent.findOne({ email });
+      const found = await findAgentForEmail(filter, tenantHint);
+      if (found.ambiguous) return badRequest(res, AMBIGUOUS_MSG);
+      user = found.agent || null;
       userType = "agent";
     }
 

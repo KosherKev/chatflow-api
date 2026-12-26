@@ -7,6 +7,8 @@ const aiCredits = require("../services/aiCredits.service");
 const entitlement = require("../services/entitlement.service");
 const { success, error, badRequest, notFound } = require("../utils/apiResponse");
 
+const { emailFilter } = require("../utils/email");
+
 const planView = (t) => ({
   plan: t.plan,
   planExpiresAt: t.planExpiresAt || null,
@@ -16,9 +18,11 @@ const planView = (t) => ({
 
 const findTenants = async (req, res) => {
   try {
-    const email = String(req.query.email || "").trim().toLowerCase();
+    const email = String(req.query.email || "").trim();
     if (!email) return badRequest(res, "email query is required");
-    const tenants = await Tenant.find({ email }).select("name email plan planExpiresAt isActive createdAt").limit(10);
+    const filter = emailFilter(email);
+    if (!filter) return success(res, { tenants: [] });
+    const tenants = await Tenant.find(filter).select("name email plan planExpiresAt isActive createdAt").limit(10);
     return success(res, { tenants: tenants.map((t) => ({ _id: t._id, name: t.name, email: t.email, ...planView(t) })) });
   } catch (err) {
     console.error("admin findTenants error:", err);

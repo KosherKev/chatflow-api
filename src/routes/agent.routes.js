@@ -1,6 +1,8 @@
 const express = require("express");
 const router = express.Router();
 const { body } = require("express-validator");
+const { storedEmail } = require("../utils/email");
+const cleanEmail = (v) => storedEmail(v) || v;
 const agentController = require("../controllers/agent.controller");
 const { protect, restrictTo } = require("../middleware/auth.middleware");
 const { checkAgentLimit, requirePro } = require("../middleware/plan.middleware");
@@ -71,7 +73,7 @@ router.post(
   checkAgentLimit,
   [
     body("name").trim().notEmpty().withMessage("Agent name is required"),
-    body("email").isEmail().normalizeEmail().withMessage("Valid email is required"),
+    body("email").customSanitizer(cleanEmail).isEmail().withMessage("Valid email is required"),
     body("role")
       .optional()
       .isIn(["admin", "agent"])
