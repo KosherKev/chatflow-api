@@ -213,7 +213,7 @@ const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {})
     const name = property?.name || "your site";
     const preview = String(content || convo.subject || "A visitor needs a person").slice(0, 80);
     if (agents.length) {
-      emailService.sendNewConversationNotification(
+      if (await require("./emailVerification.service").notificationsAllowed(tenantId)) emailService.sendNewConversationNotification(
         agents.map((a) => a.email), name, `AI agent handed this back: ${preview}`, visitor?.metadata || {}, String(convo._id)
       );
       const fcmAgents = agents.filter((a) => a.fcmTokens?.length).map((a) => ({ fcmToken: a.fcmTokens[a.fcmTokens.length - 1].token }));

@@ -291,7 +291,7 @@ const agentHandler = (io, socket) => {
 
         if (targetAgent) {
           // Email
-          emailService.sendConversationAssigned(
+          if (await require("../../services/emailVerification.service").notificationsAllowed(socket.tenantId)) emailService.sendConversationAssigned(
             targetAgent.email,
             targetAgent.name,
             assigner?.name || "A team member",

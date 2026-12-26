@@ -316,7 +316,7 @@ const reportIssue = async (req, res) => {
 
     const tenant = await require("../models/Tenant").findById(property.tenantId).select("name");
 
-    if (agentEmails.length > 0) {
+    if (agentEmails.length > 0 && (await require("../services/emailVerification.service").notificationsAllowed(property.tenantId))) {
       emailService.sendVisitorReport(
         agentEmails,
         tenant?.name || property.name,

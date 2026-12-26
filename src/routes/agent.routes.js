@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { body } = require("express-validator");
+const { requireVerifiedEmail } = require("../services/emailVerification.service");
 const { storedEmail } = require("../utils/email");
 const cleanEmail = (v) => storedEmail(v) || v;
 const agentController = require("../controllers/agent.controller");
@@ -70,6 +71,7 @@ router.get("/", restrictTo("owner", "admin"), agentController.listAgents);
 router.post(
   "/invite",
   restrictTo("owner", "admin"),
+  requireVerifiedEmail("invite teammates"),
   checkAgentLimit,
   [
     body("name").trim().notEmpty().withMessage("Agent name is required"),

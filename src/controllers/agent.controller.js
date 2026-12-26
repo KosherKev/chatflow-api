@@ -160,6 +160,8 @@ const acceptInvite = async (req, res) => {
     // Activate agent and set password
     agent.password = password;
     agent.status = "active";
+    agent.emailVerified = true; // they used the link mailed to this address
+    agent.emailVerifiedAt = new Date();
     agent.inviteToken = null;
     agent.inviteExpires = null;
     await agent.save();

@@ -1,3 +1,4 @@
+const { requireVerifiedEmail } = require("../services/emailVerification.service");
 const express = require("express");
 const rateLimit = require("express-rate-limit");
 const { body, param, header } = require("express-validator");
@@ -25,6 +26,7 @@ router.get("/ai-credits", billingController.aiCreditsInfo);
 // Idempotency-Key + per-tenant checkout limit as Pro terms.
 router.post(
   "/ai-credits/checkout",
+  requireVerifiedEmail("buy AI credits"),
   checkoutLimiter,
   [
     header("idempotency-key").isString().isLength({ min: 8, max: 100 }).withMessage("Idempotency-Key header (8–100 chars) is required"),
@@ -42,6 +44,7 @@ router.get("/plans", billingController.getPlans);
 // POST /api/v1/billing/checkout — Idempotency-Key header required
 router.post(
   "/checkout",
+  requireVerifiedEmail("change your plan"),
   checkoutLimiter,
   [
     header("idempotency-key").isString().isLength({ min: 8, max: 100 }).withMessage("Idempotency-Key header (8–100 chars) is required"),

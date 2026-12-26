@@ -36,6 +36,16 @@ const authLimiter = rateLimit({
   handler: rateLimitHandler,
 });
 
+// Verification mail resend: a mailbox must not be flooded. Per-account 60 s cooldown is enforced
+// in the service; this caps a single IP.
+const verifyResendLimiter = rateLimit({
+  windowMs: parseInt(process.env.RATE_LIMIT_VERIFY_WINDOW_MS, 10) || 60 * 60 * 1000,
+  max: parseInt(process.env.RATE_LIMIT_VERIFY_MAX, 10) || 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitHandler,
+});
+
 // ─── General limiter — everything else, including public widget traffic ──────
 // 300 requests / 15 minutes per IP. Mounted globally per top-level router
 // (server.js) so it also covers the 5 strict-limited routes (stacked — the
@@ -53,4 +63,4 @@ const generalLimiter = rateLimit({
   handler: rateLimitHandler,
 });
 
-module.exports = { authLimiter, generalLimiter };
+module.exports = { authLimiter, generalLimiter, verifyResendLimiter };

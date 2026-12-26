@@ -29,6 +29,10 @@ const tenantSchema = new mongoose.Schema(
     emailVerifyTokenHash: { type: String, default: null, select: false },
     emailVerifyExpires: { type: Date, default: null, select: false },
     emailVerifySentAt: { type: Date, default: null, select: false },
+    // Last password login (activity signal for the 7-day displacement rule) and, if this account
+    // was displaced by a verified signup, the address it held (kept for support; email is rewritten).
+    lastLoginAt: { type: Date, default: null },
+    displacedFromEmail: { type: String, default: null },
     password: {
       type: String,
       required: [true, "Password is required"],

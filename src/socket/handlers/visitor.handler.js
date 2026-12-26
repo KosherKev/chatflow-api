@@ -274,7 +274,7 @@ const visitorHandler = (io, socket) => {
           const agentEmails = offlineAgents.map((a) => a.email);
 
           // ── Email notification (existing) ────────────────────────────────────
-          emailService.sendNewConversationNotification(
+          if (await require("../../services/emailVerification.service").notificationsAllowed(property.tenantId)) emailService.sendNewConversationNotification(
             agentEmails,
             property.name,
             convo.subject || content.substring(0, 80),
