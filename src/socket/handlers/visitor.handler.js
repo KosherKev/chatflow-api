@@ -185,7 +185,7 @@ const visitorHandler = (io, socket) => {
         const claimed = await Conversation.findOneAndUpdate(
           { _id: convo._id, $or: [{ lastAgentNotifiedAt: null }, { lastAgentNotifiedAt: { $lte: cutoff } }] },
           { $set: { lastAgentNotifiedAt: new Date() } },
-          { new: false }
+          { returnDocument: "before" }
         ).select("_id");
         shouldNotify = !!claimed && !convo.aiHandled; // AI-handled chats stay silent until handed back
 
@@ -274,7 +274,7 @@ const visitorHandler = (io, socket) => {
           const agentEmails = offlineAgents.map((a) => a.email);
 
           // ── Email notification (existing) ────────────────────────────────────
-          emailService.sendNewConversationNotification(
+          if (await require("../../services/emailVerification.service").notificationsAllowed(property.tenantId)) emailService.sendNewConversationNotification(
             agentEmails,
             property.name,
             convo.subject || content.substring(0, 80),
@@ -437,8 +437,8 @@ const visitorHandler = (io, socket) => {
 
       const convo = await Conversation.findOneAndUpdate(
         { _id: conversationId, visitorId: visitor._id, status: { $ne: "closed" } },
-        { status: "closed", closedAt: new Date(), aiHandled: false },
-        { new: true }
+        { status: "closed", closedAt: new Date(), aiHandled: false, aiHandoffAt: null },
+        { returnDocument: "after" }
       );
       if (!convo) return; // not found, not this visitor's, or already closed
       helply.notifyEvent(convo._id, "conversation_closed");

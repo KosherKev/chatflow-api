@@ -5,7 +5,7 @@ const counterSchema = new mongoose.Schema({ _id: String, seq: { type: Number, de
 const Counter = mongoose.model("Counter", counterSchema);
 
 Counter.next = async (key) => {
-  const doc = await Counter.findByIdAndUpdate(key, { $inc: { seq: 1 } }, { new: true, upsert: true });
+  const doc = await Counter.findByIdAndUpdate(key, { $inc: { seq: 1 } }, { returnDocument: "after", upsert: true });
   return doc.seq;
 };
 

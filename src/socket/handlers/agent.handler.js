@@ -253,7 +253,7 @@ const agentHandler = (io, socket) => {
           assignedAgentId: null,
         },
         { assignedAgentId: targetAgentId, status: "open", aiHandled: false },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       if (!convo) {
@@ -291,7 +291,7 @@ const agentHandler = (io, socket) => {
 
         if (targetAgent) {
           // Email
-          emailService.sendConversationAssigned(
+          if (await require("../../services/emailVerification.service").notificationsAllowed(socket.tenantId)) emailService.sendConversationAssigned(
             targetAgent.email,
             targetAgent.name,
             assigner?.name || "A team member",
@@ -338,7 +338,7 @@ const agentHandler = (io, socket) => {
           convo = await Conversation.findOneAndUpdate(
             { _id: entityId, tenantId: socket.tenantId, status: { $in: fromStatuses } },
             { status: toStatus, closedAt: new Date(), aiHandled: false },
-            { new: true }
+            { returnDocument: "after" }
           );
           return { matchedCount: convo ? 1 : 0 };
         }

@@ -86,15 +86,15 @@ Environments: production only. There is no staging. Tests use an in-memory Mongo
 - TestFlight uploads work from the Mac mini through the saved API key with `xcrun altool` (key location in `~/.ota-ship/asc.env`; do not print its values).
 
 **Open known limitations**
-- Site indexing reads raw HTML only, follows links from the home page (depth 2, 30 pages, same host), checks robots.txt for permission (404 means allowed, 5xx stops it) and ignores `sitemap.xml`. A JavaScript single-page app, such as the FYP frontend, may index as almost empty. [V from code, this record]
-- `npm audit` reported 28 vulnerabilities on 2026-09-21, never triaged. [D, old]
+- Site indexing now reads `sitemap.xml` (PR #5) and can render JavaScript-only pages through a separate worker (PR #6, #7), only when `RENDER_WORKER_ENABLED=true` with URL and secret set on the API. Live proof 2026-12-26; whether it is enabled on the API now is [?]. See `core/PROGRESS.md`.
+- `npm audit`: triaged 2026-12-26, 49 findings down to 20 (PR #10); mongoose 9 upgrade in progress as its own PR. [V]
 - Visitors and the widget: the widget reads `localStorage` keys `cf_vid_/cf_vt_/cf_cid_<widgetId>`. A host wrapper that deletes `cf_vt_` makes the visitor a new person, because since the 2026-09 security pass a visitor id alone no longer resumes a session. [V]
-- Texify "Sign in with ChatFlow" can link a ChatFlow account someone else registered with the same email ("Create my ChatFlow account" path is not covered by Texify's local fix). [D Texify session 2026-12-10]
+- (Closed 2026-12-26) Texify "Sign in with ChatFlow" account linking no longer exists; the endpoints were removed in PR #8.
 - Not verified against a real Helply or a real browser: the replies poller, discard rule and typing keep-alive (tested only against a fake Helply). [D PROGRESS.md 2026-12-12]
 
 **Waiting on Kevin**
 - Confirm the FYP widget wrapper fix. A prompt was written for the agent in charge of `fyp-management-system` (remove the pre-registration call, stop deleting `cf_vt_` on cleanup, inject once, send no placeholder name when signed out). Whether it was applied is unknown. [?]
-- Decide on the Texify "Sign in with ChatFlow" change: it is disabled locally in Texify (`CHATFLOW_LOGIN_ENABLED` must be `true` to enable) but **uncommitted and not deployed**, so production may still be exposed if the integration is configured there. Past abuse of that route was not checked. [D]
+- ~~Decide on the Texify "Sign in with ChatFlow" change.~~ Resolved: the Texify sign-in fix has been live since 2026-12-11, and the federation was removed from the API on 2026-12-25 (PR #8). Texify and Chatflow are fully separate. Past abuse of the old route was not checked. [D]
 - Render environment settings from 2026-09: `TEXIFY_API_URL`, `INLET_SECRET_KEY`/`INLET_PRODUCT_ID`, Conduit keys and `BILLING_PRICES_PESEWAS`, and that `NOTIFY_COOLDOWN_MS` is not `0`. Status now is unknown. [?]
 
 **Waiting on others:** nothing known. No open pull requests in either repo. [V via `gh`, 2026-12-14]
@@ -103,7 +103,7 @@ Environments: production only. There is no staging. Tests use an in-memory Mongo
 
 There is no current master plan. The documented plan is stale: `core/PROGRESS.md` "Next Steps" and `core/PLAN.md` describe 2026-09 work (Pass 2 widget and API, Pass 3 payments, AI auto-reply Phases A1 to A7). Those items are built. What is open, in the order I would propose:
 
-1. Build 14 to TestFlight and over the air (includes the inbox fixes, the allowed-domains editor, and anything else merged).
+1. (Done: build 14 merged 2026-12-14; build 15 on the new host is on TestFlight and over the air, [?] not seen in git.) Original text: Build 14 to TestFlight and over the air (includes the inbox fixes, the allowed-domains editor, and anything else merged).
 2. Refresh `core/PROGRESS.md`: its header and Status Snapshot are from September and its newest entries are 2026-12-12. Work from 2026-12-09/10 (greeting, visitor label, domain list, FYP clean-up) is not recorded there.
 3. Triage the 28 `npm audit` findings.
 4. Decide on better website indexing (sitemap and JavaScript pages) for single-page-app customers.
@@ -115,7 +115,6 @@ There is no current master plan. The documented plan is stale: `core/PROGRESS.md
 - Kevin: commit and deploy, or drop, the Texify "Sign in with ChatFlow" disable. (Section 6.)
 - Kevin: whether the FYP wrapper fix is done, and who owns it.
 - Kevin: whether to add sitemap and JavaScript rendering to the site indexer.
-- Kevin: how to handle `property.g.dart` rule 3 (section 9, item 5).
 - Kevin: whether builders may run production data scripts. Convention says Kevin runs them; the 2026-12-10 clean-up was run in a session with his yes.
 
 ## 9. Contradictions
@@ -124,7 +123,7 @@ There is no current master plan. The documented plan is stale: `core/PROGRESS.md
 2. `core/PROGRESS.md` Status Snapshot says "173/173 passing", tenant last commit `95372e2` and "Pass 2 in progress" (all 2026-09-21). Latest runs: 324/324 passing on 2026-12-10, and tenant HEAD is `f3d4b91`. [V/D]
 3. `legacy/HANDOFF_2026-08-02_architecture.md` is called the architecture reference by `PROGRESS.md`, but it predates AI auto-reply, billing, Helply, AI-as-assignee, multi-conversation widget and more. Treat its section 7 (Current State) as history. Its data models and route tables are partly out of date; `core/api_routes.md` (2026-12-12) is newer.
 4. `tenant/pubspec.yaml` says version `1.0.0+1`; the Xcode project hard-codes `1.0.3` build `13` and wins in the built IPA. [V]
-5. Convention 3 says `property.g.dart` needs a manual nullable patch. On 2026-12-10 `build_runner` regenerated it and the diff only added `allowedDomains`; the nullable handling for `operatingHours` and `autoResponse` was kept (the model sets `@JsonKey(defaultValue: null)`). So the rule looks outdated, but nobody has confirmed it. [V]
+5. Convention 3 says `property.g.dart` needs a manual nullable patch. On 2026-12-10 `build_runner` regenerated it and the diff only added `allowedDomains`; the nullable handling for `operatingHours` and `autoResponse` was kept (the model sets `@JsonKey(defaultValue: null)`). So the rule looked outdated. Kevin decided on 2026-12-26 to retire it: no manual patch is needed. [V]
 6. `helply/docs/CHATFLOW_RECON.md` (2026-12-11) says "ChatFlow has no web dashboard"; `core/PROGRESS.md` 2026-09-23 says the Texify portal became a Chatflow web dashboard. Both can be true (the portal is Texify's, not Chatflow's), but the two docs read differently.
 7. `legacy/HANDOFF.md` and `core/PLAN.md` live at the project root, which is not in either repo. Until this branch they had no backup.
 8. The tenant remote state here is from a fetch on 2026-12-10; the API remote is from 2026-12-14. Anything merged to `chatflow_tenant` after 2026-12-10 is not reflected. [?]

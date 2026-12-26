@@ -1,6 +1,9 @@
 const express = require("express");
 const router = express.Router();
 const { body } = require("express-validator");
+const { requireVerifiedEmail } = require("../services/emailVerification.service");
+const { storedEmail } = require("../utils/email");
+const cleanEmail = (v) => storedEmail(v) || v;
 const agentController = require("../controllers/agent.controller");
 const { protect, restrictTo } = require("../middleware/auth.middleware");
 const { checkAgentLimit, requirePro } = require("../middleware/plan.middleware");
@@ -68,10 +71,11 @@ router.get("/", restrictTo("owner", "admin"), agentController.listAgents);
 router.post(
   "/invite",
   restrictTo("owner", "admin"),
+  requireVerifiedEmail("invite teammates"),
   checkAgentLimit,
   [
     body("name").trim().notEmpty().withMessage("Agent name is required"),
-    body("email").isEmail().normalizeEmail().withMessage("Valid email is required"),
+    body("email").customSanitizer(cleanEmail).isEmail().withMessage("Valid email is required"),
     body("role")
       .optional()
       .isIn(["admin", "agent"])

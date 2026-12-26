@@ -125,6 +125,42 @@ const sendTenantWelcome = (tenantEmail, tenantName) =>
   });
 
 /**
+ * Email confirmation link (signup, resend, or claiming an address held by a stale unconfirmed account).
+ */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const sendEmailVerification = (email, name, verifyUrl) => {
+  const who = name || "there";
+  const text = [
+    `Hi ${who}, welcome to ${APP_NAME}. Please confirm this is your email address so you can invite teammates, manage billing and receive chat notifications.`,
+    "",
+    `Confirm my email: ${verifyUrl}`,
+    "",
+    `This link works for 48 hours. If you did not create a ${APP_NAME} account, ignore this email: without confirmation, nobody can use your address for these.`,
+    "",
+    `The ${APP_NAME} team`,
+  ].join("\n");
+  return send({
+    to: email,
+    subject: `Confirm your email for ${APP_NAME}`,
+    text,
+    html: layout(
+      `Confirm your email`,
+      `
+      <p>Hi ${esc(who)}, welcome to ${APP_NAME}. Please confirm this is your email address so you can invite teammates, manage billing and receive chat notifications.</p>
+      <a class="btn" href="${esc(verifyUrl)}">Confirm my email</a>
+      <p>This link works for 48 hours.</p>
+      <hr class="divider"/>
+      <p style="font-size:13px;color:#97a0af;">
+        If you did not create a ${APP_NAME} account, ignore this email: without confirmation, nobody can use your address for these.
+      </p>
+      <p>The ${APP_NAME} team</p>
+      `
+    ),
+  });
+};
+
+/**
  * 2. Agent invite email — sent when an owner invites a new agent
  */
 const sendAgentInvite = (agentEmail, agentName, tenantName, inviteToken) => {
@@ -337,6 +373,7 @@ const sendAiCreditsNotice = (tenantEmail, tenantName, stage, { balance = 0 } = {
 };
 
 module.exports = {
+  sendEmailVerification,
   sendPlanNotice,
   sendAiCreditsNotice,
   sendTenantWelcome,

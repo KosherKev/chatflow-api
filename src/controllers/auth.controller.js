@@ -11,6 +11,26 @@ const {
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
 const { tagUser } = require("../services/telemetry.service");
+const { emailFilter } = require("../utils/email");
+const evs = require("../services/emailVerification.service");
+const mongoose = require("mongoose");
+
+// Agent lookup that never guesses: the same address can be an agent of several tenants, so a
+// tenant hint (`tenantId` in the body) is required once more than one non-owner agent matches.
+// Returns { agent } | { ambiguous: true } | {} (none).
+const findAgentForEmail = async (filter, tenantId, selectExtra = "") => {
+  const q = { $and: [filter, { role: { $ne: "owner" } }] };
+  if (tenantId) {
+    if (!mongoose.isValidObjectId(tenantId)) return {};
+    q.$and.push({ tenantId });
+  }
+  const agents = await Agent.find(q).select(selectExtra).limit(2);
+  if (agents.length > 1) return { ambiguous: true };
+  return agents.length ? { agent: agents[0] } : {};
+};
+
+const AMBIGUOUS_MSG =
+  "This email is an agent on more than one workspace. Include the workspace id as tenantId to choose which one.";
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
@@ -33,8 +53,21 @@ const register = async (req, res) => {
     const { name, email, password } = req.body;
 
     // Check if tenant already exists
-    const existing = await Tenant.findOne({ email });
+    const filter = emailFilter(email);
+    if (!filter) return badRequest(res, "Valid email is required");
+    const existing = await Tenant.findOne(filter);
     if (existing) {
+      // An unconfirmed account that has sat unused for 7 days can be taken over, but only by
+      // someone who proves they own the mailbox: nothing changes until they click the link.
+      if (await evs.isDisplaceable(existing)) {
+        const { storedEmail, canonicalEmail } = require("../utils/email");
+        await evs.createPending({ name, email: storedEmail(email), emailKey: canonicalEmail(email), password });
+        return res.status(202).json({
+          status: "success",
+          message: "Check your email. Open the link we sent to confirm this address and your account will be created.",
+          data: { confirmationRequired: true },
+        });
+      }
       return badRequest(res, "An account with this email already exists");
     }
 
@@ -56,6 +89,7 @@ const register = async (req, res) => {
 
     // Fire-and-forget welcome email
     emailService.sendTenantWelcome(tenant.email, tenant.name);
+    evs.sendVerification(Tenant, tenant).catch((e) => console.error("verification mail failed:", e.message));
 
     return created(res, {
       tenant: tenant.toSafeObject(),
@@ -77,10 +111,13 @@ const login = async (req, res) => {
       return badRequest(res, "Validation failed", errors.array());
     }
 
-    const { email, password } = req.body;
+    const { email, password, loginAs, tenantId: tenantHint } = req.body;
+    const filter = emailFilter(email);
+    if (!filter) return unauthorized(res, "Invalid email or password");
+    const asAgent = loginAs === "agent";
 
-    // First try to find a tenant (owner login)
-    let tenant = await Tenant.findOne({ email }).select("+password +tokenVersion");
+    // First try to find a tenant (owner login), unless the caller asked for the agent account
+    let tenant = asAgent ? null : await Tenant.findOne(filter).select("+password +tokenVersion");
 
     if (tenant) {
       if (!tenant.isActive) {
@@ -88,11 +125,18 @@ const login = async (req, res) => {
       }
       const isMatch = await tenant.comparePassword(password);
       if (!isMatch) {
+        // The owner account answers first. Do not leave an invited agent with this address
+        // guessing why their password fails: say that an agent sign-in exists.
+        const alsoAgent = await Agent.exists({ $and: [filter, { role: { $ne: "owner" }, status: "active", password: { $ne: null } }] });
+        if (alsoAgent) {
+          return unauthorized(res, "Invalid email or password. If you were invited as an agent, sign in as an agent (loginAs: \"agent\", plus tenantId if you belong to several workspaces).");
+        }
         return unauthorized(res, "Invalid email or password");
       }
 
       const { accessToken, refreshToken } = buildTokens(tenant._id, tenant.tokenVersion, "tenant");
       tagUser(res, tenant._id);
+      Tenant.updateOne({ _id: tenant._id }, { $set: { lastLoginAt: new Date() } }).catch(() => {});
 
       return success(res, {
         user: tenant.toSafeObject(),
@@ -103,7 +147,9 @@ const login = async (req, res) => {
     }
 
     // Try agent login
-    const agent = await Agent.findOne({ email }).select("+password +tokenVersion");
+    const found = await findAgentForEmail(filter, tenantHint, "+password +tokenVersion");
+    if (found.ambiguous) return badRequest(res, AMBIGUOUS_MSG);
+    const agent = found.agent;
     if (!agent) {
       return unauthorized(res, "Invalid email or password");
     }
@@ -211,14 +257,20 @@ const forgotPassword = async (req, res) => {
       return badRequest(res, "Validation failed", errors.array());
     }
 
-    const { email } = req.body;
+    const { email, loginAs, tenantId: tenantHint } = req.body;
+    const filter = emailFilter(email);
+    const generic = "If an account with that email exists, a reset link has been sent";
+    if (!filter) return success(res, {}, generic);
 
-    // Check tenant first, then agent
-    let user = await Tenant.findOne({ email });
+    // Owner account first (as before) unless the caller asks for the agent account; an agent
+    // address shared by several workspaces needs a tenant hint instead of a guess.
+    let user = loginAs === "agent" ? null : await Tenant.findOne(filter);
     let userType = "tenant";
 
     if (!user) {
-      user = await Agent.findOne({ email });
+      const found = await findAgentForEmail(filter, tenantHint);
+      if (found.ambiguous) return badRequest(res, AMBIGUOUS_MSG);
+      user = found.agent || null;
       userType = "agent";
     }
 
@@ -304,6 +356,8 @@ const resetPassword = async (req, res) => {
     user.tokenVersion += 1; // Invalidate all existing sessions
     await user.save();
     tagUser(res, user._id);
+    // They read the mail we sent to this address: that is proof of ownership too.
+    await evs.markVerified(decoded.type === "tenant" ? Tenant : Agent, user._id);
 
     return success(res, {}, "Password reset successfully. Please login with your new password");
   } catch (err) {
@@ -312,4 +366,37 @@ const resetPassword = async (req, res) => {
   }
 };
 
-module.exports = { register, login, refresh, logout, forgotPassword, resetPassword };
+// ─── Email verification ───────────────────────────────────────────────────────
+
+const page = (title, msg, ok) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f4f5f7;color:#172b4d;margin:0}main{max-width:480px;margin:12vh auto;background:#fff;border-radius:8px;padding:36px 40px;box-shadow:0 1px 4px rgba(0,0,0,.1);text-align:center}h1{font-size:20px;margin:0 0 12px;color:${ok ? "#1f7a3d" : "#b3261e"}}p{font-size:15px;line-height:1.6;color:#344563;margin:0}</style></head><body><main><h1>${title}</h1><p>${msg}</p></main></body></html>`;
+
+const verifyEmail = async (req, res) => {
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Type": "text/html; charset=utf-8" });
+  try {
+    const r = await evs.consume(req.query.token);
+    if (r.ok) return res.status(200).send(page("Email confirmed", "Thanks, your email address is confirmed. You can close this page and return to ChatFlow.", true));
+    if (r.reason === "taken") return res.status(409).send(page("This address is already in use", "Another account now holds this address, so we could not create yours. Please contact support.", false));
+    return res.status(400).send(page("Link not valid", "This confirmation link has expired or was already used. Sign in to ChatFlow and ask for a new one.", false));
+  } catch (err) {
+    console.error("verifyEmail error:", err);
+    return res.status(500).send(page("Something went wrong", "We could not confirm your email just now. Please try the link again in a minute.", false));
+  }
+};
+
+const resendVerification = async (req, res) => {
+  try {
+    const r = req.userType === "tenant" ? await evs.resend(Tenant, req.userId) : await evs.resend(Agent, req.userId);
+    if (r.status === "cooldown") {
+      res.set("Retry-After", String(r.retryAfterSec));
+      return error(res, `A confirmation email was just sent. Try again in ${r.retryAfterSec} seconds.`, 429);
+    }
+    if (r.status === "already") return success(res, { emailVerified: true }, "Your email is already confirmed");
+    if (r.status === "missing") return notFound(res, "Account not found");
+    return success(res, {}, "Confirmation email sent");
+  } catch (err) {
+    console.error("resendVerification error:", err);
+    return error(res, "Could not send confirmation email");
+  }
+};
+
+module.exports = { register, login, refresh, logout, forgotPassword, resetPassword, verifyEmail, resendVerification };

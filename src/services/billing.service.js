@@ -295,7 +295,7 @@ const applyPayment = async (paymentId) => {
       $or: [{ applyClaimedAt: null }, { applyClaimedAt: { $lt: new Date(now.getTime() - CLAIM_STALE_MS) } }],
     },
     { $set: { applyClaimedAt: now, status: "completed", paidAt: now, failureReason: null } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!claimed) return { applied: false, payment: await Payment.findById(paymentId) };
 
@@ -343,7 +343,7 @@ const applyPayment = async (paymentId) => {
   const payment = await Payment.findByIdAndUpdate(
     claimed._id,
     { $set: { appliedAt: new Date(), planExpiresAtAfter, creditsBalanceAfter, receiptNo, note } },
-    { new: true }
+    { returnDocument: "after" }
   );
   return { applied: true, payment };
 };
@@ -379,7 +379,7 @@ const handleOutcome = async (payment, { status, amount, currency }) => {
     const updated = await Payment.findOneAndUpdate(
       { _id: payment._id, status: { $in: PENDING } },
       { $set: { status: "failed", failureReason: "Payment failed or was declined" } },
-      { new: true }
+      { returnDocument: "after" }
     );
     return { applied: false, payment: updated || (await Payment.findById(payment._id)) };
   }

@@ -1,27 +1,29 @@
 const express = require("express");
 const router = express.Router();
 const { body } = require("express-validator");
+const { storedEmail } = require("../utils/email");
+const cleanEmail = (v) => storedEmail(v) || v;
 const authController = require("../controllers/auth.controller");
 const { protect } = require("../middleware/auth.middleware");
-const { authLimiter } = require("../middleware/rateLimiter");
+const { authLimiter, verifyResendLimiter } = require("../middleware/rateLimiter");
 
 // ─── Validation Rules ─────────────────────────────────────────────────────────
 
 const registerValidation = [
   body("name").trim().notEmpty().withMessage("Name is required"),
-  body("email").isEmail().normalizeEmail().withMessage("Valid email is required"),
+  body("email").customSanitizer(cleanEmail).isEmail().withMessage("Valid email is required"),
   body("password")
     .isLength({ min: 8 })
     .withMessage("Password must be at least 8 characters"),
 ];
 
 const loginValidation = [
-  body("email").isEmail().normalizeEmail().withMessage("Valid email is required"),
+  body("email").customSanitizer(cleanEmail).isEmail().withMessage("Valid email is required"),
   body("password").notEmpty().withMessage("Password is required"),
 ];
 
 const forgotPasswordValidation = [
-  body("email").isEmail().normalizeEmail().withMessage("Valid email is required"),
+  body("email").customSanitizer(cleanEmail).isEmail().withMessage("Valid email is required"),
 ];
 
 const resetPasswordValidation = [
@@ -38,6 +40,12 @@ router.post("/register", authLimiter, registerValidation, authController.registe
 
 // POST /api/v1/auth/login
 router.post("/login", authLimiter, loginValidation, authController.login);
+
+// GET /api/v1/auth/verify-email?token=...  (link from the confirmation email; plain HTML page)
+router.get("/verify-email", authController.verifyEmail);
+
+// POST /api/v1/auth/resend-verification  (signed in; rate limited, 60 s per account)
+router.post("/resend-verification", verifyResendLimiter, protect, authController.resendVerification);
 
 // POST /api/v1/auth/refresh
 router.post("/refresh", authController.refresh);

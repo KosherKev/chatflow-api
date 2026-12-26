@@ -14,6 +14,7 @@ const emailService = require("../services/email.service");
 const cloudinaryService = require("../services/cloudinary.service");
 const notificationBadge = require("../services/notificationBadge.service");
 const inlet = require("../services/inlet.service");
+const { emailFilter } = require("../utils/email");
 const { runAvatarUpload } = require("../middleware/avatarUpload.middleware");
 
 // helper — resolve tenantId from req (owner tenant or agent)
@@ -68,7 +69,9 @@ const inviteAgent = async (req, res) => {
     }
 
     // Check if agent already exists on this tenant
-    const existing = await Agent.findOne({ email, tenantId });
+    const filter = emailFilter(email);
+    if (!filter) return badRequest(res, "Valid email is required");
+    const existing = await Agent.findOne({ $and: [filter, { tenantId }] });
     if (existing) {
       if (existing.status === "pending") {
         return badRequest(res, "An invite has already been sent to this email");
@@ -142,9 +145,10 @@ const acceptInvite = async (req, res) => {
     }
 
     // Find the pending agent
+    const inviteFilter = emailFilter(decoded.email);
+    if (!inviteFilter) return badRequest(res, "Invite link is invalid or has expired");
     const agent = await Agent.findOne({
-      email: decoded.email,
-      tenantId: decoded.tenantId,
+      $and: [inviteFilter, { tenantId: decoded.tenantId }],
       status: "pending",
       inviteExpires: { $gt: new Date() },
     }).select("+inviteToken +inviteExpires");
@@ -156,6 +160,8 @@ const acceptInvite = async (req, res) => {
     // Activate agent and set password
     agent.password = password;
     agent.status = "active";
+    agent.emailVerified = true; // they used the link mailed to this address
+    agent.emailVerifiedAt = new Date();
     agent.inviteToken = null;
     agent.inviteExpires = null;
     await agent.save();
