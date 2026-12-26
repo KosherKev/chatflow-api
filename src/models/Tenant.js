@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
+const { canonicalEmail } = require("../utils/email");
 
 const tenantSchema = new mongoose.Schema(
   {
@@ -15,6 +16,19 @@ const tenantSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    // Canonical comparison key (utils/email canonicalEmail). Unique via a PARTIAL index so rows
+    // that predate it (no key yet) never collide; set automatically on create / email change and
+    // by scripts/backfill-email-keys.js for existing rows.
+    emailKey: { type: String, default: undefined },
+    // Proof the owner of the mailbox clicked a link we sent (or reset a password / accepted an
+    // invite, both of which also prove it). Existing accounts are backfilled as false; a false
+    // value never blocks login, only the soft gate (EMAIL_VERIFICATION_GATE, services/emailVerification).
+    emailVerified: { type: Boolean, default: false },
+    emailVerifiedAt: { type: Date, default: null },
+    // Verification link: only a SHA-256 hash of the token is stored.
+    emailVerifyTokenHash: { type: String, default: null, select: false },
+    emailVerifyExpires: { type: Date, default: null, select: false },
+    emailVerifySentAt: { type: Date, default: null, select: false },
     password: {
       type: String,
       required: [true, "Password is required"],
@@ -80,6 +94,13 @@ const tenantSchema = new mongoose.Schema(
   }
 );
 
+tenantSchema.index({ emailKey: 1 }, { unique: true, partialFilterExpression: { emailKey: { $type: "string" } } });
+
+// Keep emailKey in step with email (new rows and address changes).
+tenantSchema.pre("validate", function () {
+  if (this.isNew || this.isModified("email")) this.emailKey = canonicalEmail(this.email) || undefined;
+});
+
 // Hash password before saving
 tenantSchema.pre("save", async function () {
   if (!this.isModified("password")) return;
@@ -98,6 +119,9 @@ tenantSchema.methods.toSafeObject = function () {
   delete obj.tokenVersion;
   delete obj.passwordResetToken;
   delete obj.passwordResetExpires;
+  delete obj.emailVerifyTokenHash;
+  delete obj.emailVerifyExpires;
+  delete obj.emailVerifySentAt;
   // What clients should actually gate UI on (expiry + grace applied), so a
   // lapsed tenant doesn't look Pro until a background job catches up.
   const ent = require("../services/entitlement.service");

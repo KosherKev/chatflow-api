@@ -60,7 +60,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * Mongo filter for "the account(s) this address refers to", usable before/without an `emailKey`
- * column. Matches the address as typed (lower-cased), the canonical key, and, for Gmail, any dotted / +tagged / googlemail spelling of the same
+ * column. Matches the address as typed (lower-cased), the `emailKey` column, the canonical key, and, for Gmail, any dotted / +tagged / googlemail spelling of the same
  * mailbox. So every row stored under any past rule is still found. Never matches a different
  * mailbox on a non-Gmail provider (Yahoo "john-smith" stays distinct from "john").
  * Returns null for an invalid address (callers treat that as "no account").
@@ -70,13 +70,13 @@ function emailFilter(raw) {
   const key = canonicalEmail(raw);
   if (!stored || !key) return null;
   const exact = [...new Set([stored, key])];
-  const clauses = [{ email: { $in: exact } }];
+  const clauses = [{ email: { $in: exact } }, { emailKey: key }];
   if (key.endsWith("@gmail.com")) {
     const local = key.slice(0, -"@gmail.com".length);
     const body = [...local].map(escapeRe).join("\\.*");
     clauses.push({ email: { $regex: `^${body}(\\+[^@]*)?@(gmail|googlemail)\\.com$` } });
   }
-  return clauses.length === 1 ? clauses[0] : { $or: clauses };
+  return { $or: clauses };
 }
 
 module.exports = { storedEmail, canonicalEmail, legacyNormalize, maskEmail, emailFilter };
