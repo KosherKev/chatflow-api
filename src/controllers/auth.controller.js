@@ -10,7 +10,6 @@ const {
 } = require("../utils/jwt");
 const { success, created, error, badRequest, unauthorized, notFound } = require("../utils/apiResponse");
 const emailService = require("../services/email.service");
-const federatedTokenStore = require("../utils/federatedTokenStore");
 const { tagUser } = require("../services/telemetry.service");
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
@@ -313,50 +312,4 @@ const resetPassword = async (req, res) => {
   }
 };
 
-// ─── SSO Exchange (Federated Login) ───────────────────────────────────────────
-// POST /api/v1/auth/sso-exchange — public. Redeems a single-use code minted by
-// POST /api/v1/internal/federated-token (see internal.controller.js) and
-// returns the same { user, userType, accessToken, refreshToken } shape as
-// login, above — reuses buildTokens() rather than duplicating token issuance.
-// Never logs the code value.
-const ssoExchange = async (req, res) => {
-  try {
-    const { code } = req.body;
-    if (!code || typeof code !== "string") {
-      return badRequest(res, "code is required");
-    }
-
-    const redeemed = federatedTokenStore.redeem(code);
-    if (!redeemed) {
-      return unauthorized(res, "Invalid, expired, or already-used code");
-    }
-
-    const { id, type } = redeemed;
-
-    let user;
-    if (type === "tenant") {
-      user = await Tenant.findById(id).select("+tokenVersion");
-      if (!user) return unauthorized(res, "Account not found");
-      if (!user.isActive) return unauthorized(res, "Account has been deactivated");
-    } else {
-      user = await Agent.findById(id).select("+tokenVersion");
-      if (!user) return unauthorized(res, "Agent account not found");
-      if (user.status !== "active") return unauthorized(res, "Agent account is not active");
-    }
-
-    const { accessToken, refreshToken } = buildTokens(user._id, user.tokenVersion, type);
-    tagUser(res, user._id);
-
-    return success(res, {
-      user: user.toSafeObject(),
-      userType: type,
-      accessToken,
-      refreshToken,
-    }, "Login successful");
-  } catch (err) {
-    console.error("SSO exchange error:", err.message);
-    return error(res, "SSO exchange failed");
-  }
-};
-
-module.exports = { register, login, refresh, logout, forgotPassword, resetPassword, ssoExchange };
+module.exports = { register, login, refresh, logout, forgotPassword, resetPassword };

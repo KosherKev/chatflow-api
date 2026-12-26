@@ -1,0 +1,5 @@
+*
+!render-worker/package.json
+!render-worker/src
+!src/services/knowledge/safeFetch.js
+!src/services/knowledge/robots.js

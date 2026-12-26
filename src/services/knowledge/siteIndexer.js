@@ -10,10 +10,28 @@ const { SsrfError, FetchError } = require("./safeFetch");
 const { chunkText } = require("./chunker");
 const { tokenize } = require("./tokenize");
 const { KnowledgeError, LIMITS } = require("./ingest");
+const { createRenderer, renderConfig } = require("./renderClient");
 
 const STALE_MS = 5 * 60 * 1000;   // a run older than this is presumed dead
 const MIN_INTERVAL_MS = 2 * 60 * 1000;
 const MAX_PER_DAY = 3;
+
+/**
+ * JS rendering is opt-in per deployment (RENDER_WORKER_ENABLED + URL + secret) and only reachable through the
+ * Pro-gated reindex route. A tenant's daily rendered-page allowance is shared across their properties.
+ * Returns null when rendering is off or the tenant has used today's allowance. (Concurrent crawls can overshoot
+ * the cap by at most one crawl's per-crawl limit; usage is recorded when each crawl ends.)
+ */
+const buildRenderer = async (property, env = process.env) => {
+  const cfg = renderConfig(env);
+  if (!cfg.enabled) return null;
+  const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const rows = await KnowledgeSource.find({ tenantId: property.tenantId, "renderUsage.at": { $gt: dayAgo } }).select("renderUsage").lean();
+  const used = rows.reduce((n, r) => n + r.renderUsage.filter((u) => u.at > dayAgo).reduce((m, u) => m + u.pages, 0), 0);
+  const remaining = cfg.dailyPagesPerTenant - used;
+  if (remaining <= 0) return null;
+  return createRenderer({ url: cfg.url, secret: cfg.secret, maxPages: Math.min(cfg.maxPagesPerCrawl, remaining), minTextChars: cfg.minTextChars, wakeTimeoutMs: cfg.wakeTimeoutMs, pageTimeoutMs: cfg.pageTimeoutMs });
+};
 
 const userMessage = (err) => {
   if (err instanceof SsrfError) return "That address can't be indexed: it isn't a public website.";
@@ -26,7 +44,7 @@ const userMessage = (err) => {
  * Validate, claim and launch a re-index. Returns { source, done } where `done`
  * resolves when the background job finishes (callers may ignore it; tests await it).
  */
-const startReindex = async ({ property, fetchOptions = {}, limits = {} }) => {
+const startReindex = async ({ property, fetchOptions = {}, limits = {}, renderer }) => {
   const startUrl = normalizeStart(property.domain); // throws NO_DOMAIN
   let host;
   try { host = new URL(startUrl).hostname; } catch { throw new KnowledgeError(400, "BAD_DOMAIN", "The website domain on this property isn't valid."); }
@@ -66,13 +84,20 @@ const startReindex = async ({ property, fetchOptions = {}, limits = {} }) => {
     }
   }
 
-  const done = runIndex({ source, property, fetchOptions, limits }).catch((err) => console.error("site index job crashed:", err));
+  const done = runIndex({ source, property, fetchOptions, limits, renderer }).catch((err) => console.error("site index job crashed:", err));
   return { source, done };
 };
 
-const runIndex = async ({ source, property, fetchOptions, limits }) => {
+const runIndex = async ({ source, property, fetchOptions, limits, renderer }) => {
   try {
-    const result = await crawlSite(property.domain, { fetchOptions, limits });
+    if (renderer === undefined) renderer = await buildRenderer(property).catch((err) => { console.error("render setup failed:", err.message); return null; });
+    // A rendered crawl is slow (free worker: ~0.1 CPU), so it gets the longer budget; plain crawls keep theirs.
+    const crawlLimits = renderer ? { totalMs: renderConfig().crawlBudgetMs, ...limits } : limits;
+    let result;
+    try { result = await crawlSite(property.domain, { fetchOptions, limits: crawlLimits, renderer }); }
+    finally {
+      if (renderer?.stats.attempted) await KnowledgeSource.updateOne({ _id: source._id }, { $push: { renderUsage: { $each: [{ at: new Date(), pages: renderer.stats.attempted }], $slice: -20 } } }).catch(() => {});
+    }
     if (!(await KnowledgeSource.exists({ _id: source._id }))) return; // deleted while crawling
 
     const others = await KnowledgeChunk.countDocuments({ propertyId: property._id, sourceId: { $ne: source._id } });
@@ -98,7 +123,8 @@ const runIndex = async ({ source, property, fetchOptions, limits }) => {
     await KnowledgeChunk.deleteMany({ sourceId: source._id, batch: { $ne: batch } }); // swap: old generation goes
     await KnowledgeSource.updateOne({ _id: source._id }, { $set: {
       status: "ready", error: null, lastIndexedAt: new Date(), pagesIndexed: pagesUsed, chunkCount: docs.length, charCount: chars,
-      note: cut ? `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}; stopped at a size or page limit.` : `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}.`,
+      note: (cut ? `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}; stopped at a size or page limit.` : `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}.`)
+        + (result.rendered ? ` ${result.rendered} needed JavaScript to display.` : ""),
     } });
   } catch (err) {
     const message = userMessage(err);
@@ -107,4 +133,4 @@ const runIndex = async ({ source, property, fetchOptions, limits }) => {
   }
 };
 
-module.exports = { startReindex, runIndex, STALE_MS, MAX_PER_DAY };
+module.exports = { startReindex, runIndex, buildRenderer, STALE_MS, MAX_PER_DAY };
