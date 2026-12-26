@@ -99,6 +99,9 @@ const runIndex = async ({ source, property, fetchOptions, limits, renderer }) =>
       if (renderer?.stats.attempted) await KnowledgeSource.updateOne({ _id: source._id }, { $push: { renderUsage: { $each: [{ at: new Date(), pages: renderer.stats.attempted }], $slice: -20 } } }).catch(() => {});
     }
     if (!(await KnowledgeSource.exists({ _id: source._id }))) return; // deleted while crawling
+    // Skipped-page reasons are otherwise discarded; keep the render-related ones in the logs so "why wasn't page X rendered?" is answerable.
+    const renderSkips = result.skipped.filter((x) => /render|JavaScript/i.test(x.reason));
+    if (renderSkips.length) console.log(`site index: ${renderSkips.length} page(s) not rendered: ${renderSkips.slice(0, 5).map((x) => `${new URL(x.url).pathname}${x.reason}`).join("; ")}`);
 
     const others = await KnowledgeChunk.countDocuments({ propertyId: property._id, sourceId: { $ne: source._id } });
     const room = Math.max(0, LIMITS.maxChunks - others);

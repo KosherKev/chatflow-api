@@ -654,3 +654,44 @@ test("re-index with a renderer: indexes the JS-only page, records usage, mention
     assert.ok(s.pagesIndexed >= 4);
   } finally { await dead.close(); }
 });
+
+// ─── JS-only home page whose rendered DOM links to a second JS-only page ─────
+
+/** A tiny site where EVERY page is an empty shell in static HTML (what a JS-only site serves). */
+const shellSite = async () => {
+  const http = require("node:http");
+  const shell = `<html><head><title></title></head><body><div id="root"></div><script src="/app.js"></script></body></html>`;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/robots.txt") { res.writeHead(404); return res.end(); }
+    if (req.url.endsWith(".xml")) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "content-type": "text/html" }); res.end(shell);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { port: server.address().port, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+};
+const renderedLinking = (text, href) => `<html><head><title>${text}</title></head><body><main><h1>${text}</h1><p>${text} body text that only exists after the JavaScript ran in the browser.</p>${href ? `<a href="${href}">next</a>` : ""}</main></body></html>`;
+
+test("rendering: a JS-only home page's rendered links lead to a second JS-only page, which is fetched and rendered", async () => {
+  const { crawlSite } = crawler();
+  const s = await shellSite();
+  const w = await fakeWorker({ pages: { "/": renderedLinking("Welcome home", "/second"), "/second": renderedLinking("Second page", null) } });
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w) });
+    assert.deepEqual(w.calls.render.map((u) => new URL(u).pathname), ["/", "/second"]);
+    assert.equal(r.rendered, 2);
+    assert.ok(r.pages.some((p) => p.url.endsWith("/second") && /Second page body text/.test(p.text)));
+  } finally { await w.close(); await s.close(); }
+});
+
+test("rendering: a slow first render (cold start) that uses up the render window leaves the second page unrendered, and the skip reason says why", async () => {
+  const { crawlSite } = crawler();
+  const s = await shellSite();
+  const w = await fakeWorker({ pages: { "/": renderedLinking("Welcome home", "/second"), "/second": renderedLinking("Second page", null) } });
+  // Every worker call takes 1.2 s (stands in for a ~60 s cold start). Budget 17 s, 15 s reserved for rendering: only 2 s of slack (health + render = 2.4 s).
+  const slowFetch = async (...a) => { await new Promise((r) => setTimeout(r, 1200)); return fetch(...a); };
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { fetchImpl: slowFetch, wakeTimeoutMs: 5000, pageTimeoutMs: 5000 }), limits: { totalMs: 17000 } });
+    assert.deepEqual(w.calls.render.map((u) => new URL(u).pathname), ["/"], "second page never reached the worker");
+    assert.ok(r.skipped.some((x) => x.url.endsWith("/second") && /out of time to render it/.test(x.reason)));
+  } finally { await w.close(); await s.close(); }
+});
