@@ -1,6 +1,6 @@
 # Chatflow: handoff to the orchestrator
 
-Written 2026-12-14 from Kevin's Mac. Start here. Tags: **[V]** verified from git on 2026-12-14 (remote state is "as of last fetch": `api` fetched 2026-12-14 06:12 UTC, `tenant` fetched 2026-12-10 06:23 UTC), **[D]** from a doc (date given), **[?]** stale or unverified.
+Written 2026-12-14 from Kevin's Mac; sections 4 to 7 and 10 refreshed 2026-12-27 (current state is in `core/PROGRESS.md`, top block). Start here. Tags: **[V]** verified from git on 2026-12-14 (remote state is "as of last fetch": `api` fetched 2026-12-14 06:12 UTC, `tenant` fetched 2026-12-10 06:23 UTC), **[D]** from a doc (date given), **[?]** stale or unverified.
 
 ---
 
@@ -33,7 +33,7 @@ Copied word for word.
 > - Name branches after the task with a type prefix (`fix/...`, `feat/...`, `work/...`, `docs/...`). Never use a `claude/` prefix.
 
 > ## Installing Flutter iOS builds on Kevin's phone (ota-ship)
-> Use ota-ship on the Mac mini (~/dev/ota-ship, see its README). It builds an ad hoc IPA, publishes a link that works on Kevin's tailnet, and sends an ntfy push; Kevin taps the link. Do not use TestFlight or App Store Connect for test installs and do not register the app. Links expire after 24 h. Never put a link, token, device id or team id in chat, commits or logs. Build iOS only on the Mac mini.
+> Use ota-ship on this MacBook (~/dev/ota-ship, see its README; ota-ship and ota-doctor are on PATH). The Mac mini is retired: never ssh to it or use it. It builds an ad hoc IPA, publishes a link that works on Kevin's tailnet, and sends an ntfy push; Kevin taps the link. Do not use TestFlight or App Store Connect for test installs and do not register the app. Links expire after 24 h. Never put a link, token, device id or team id in chat, commits or logs. Build iOS on this MacBook only (Kevin's order, 2026-12-26).
 
 (Note: on 2026-12-10 Kevin explicitly overrode the TestFlight rule once and had a build uploaded to TestFlight. See section 6.)
 
@@ -54,7 +54,9 @@ Copied word for word.
 
 **From the Helply planning session's request of 2026-12-12 (not a doc, but a live instruction to builders):** branch from current `main`, do **not** push `main` (it auto-deploys), report the branch and test results, and Kevin approves the push.
 
-**Who does what:** Kevin merges, deploys and runs production data changes. [D Kevin's stated arrangement, 2026-12-14] Exception on record: on 2026-12-10 a Claude Code session ran a one-off update on the production database with Kevin's explicit yes (section 6).
+**Workflow since 2026-12-26:** no pull requests; if the full test suite passes, merge into `main`, push, and delete the branch online. A docs-only push still redeploys, so run the tests first.
+
+**Who does what (older arrangement; see the workflow line above):** Kevin merges, deploys and runs production data changes. [D Kevin's stated arrangement, 2026-12-14] Exception on record: on 2026-12-10 a Claude Code session ran a one-off update on the production database with Kevin's explicit yes (section 6).
 
 ## 5. System map
 
@@ -65,8 +67,7 @@ Copied word for word.
 | Production API | https://chatflow.helplygh.online | Serves the REST API, Socket.IO and the widget script `/widget/chatflow.js`. [D legacy HANDOFF] |
 | Database | MongoDB Atlas, database `chatflow` | Production. `api/.env` points at it, so any script run from `api/` hits production. [V] |
 | Widget embed | `<script src="https://chatflow.helplygh.online/widget/chatflow.js">` with `ChatFlowConfig` | FYP embeds it through its own wrapper `ChatWidget.tsx` in `fyp-management-system`. |
-| iOS builds | Mac mini (`ssh macmini`): `~/dev/ota-ship` for over-the-air installs; App Store Connect API key in `~/.ota-ship/asc.env` | Kevin's rule: build iOS only on the Mac mini. |
-| Mac mini disk | 98% full, about 10 GB free on 2026-12-10 [D, this record] | Free space before the next iOS build. |
+| iOS builds | MacBook: `~/dev/ota-ship` for over-the-air installs; App Store Connect API key in `~/.ota-ship/asc.env` | Mac mini retired; build iOS on the MacBook only. |
 | Related repos (not part of this handoff) | Helply (`~/Documents/GitHub/helply`, AI product linked per property), Texify (`~/Documents/GitHub/Texify`, web portal that embeds Chatflow), `central-logging-service` (LogPulse), `bevin-core` (shared `@bevingh/*` packages), Conduit (payments) | Helply docs about Chatflow: `helply/docs/CHATFLOW_INTEGRATION.md` and `CHATFLOW_RECON.md`. Not copied here. |
 
 Environments: production only. There is no staging. Tests use an in-memory MongoDB and fake Conduit, Gemini, Helply and inlet servers (`api/tests/helpers/`).
@@ -74,20 +75,21 @@ Environments: production only. There is no staging. Tests use an in-memory Mongo
 ## 6. Current state
 
 **Live now (merged to `origin/main`)**
-- API `main` is `4210233` (2026-12-12), 0 ahead and 0 behind, clean working tree. [V] Whether Render has deployed that commit was not checked. [?]
-- App `main` is `f3d4b91` (2026-12-10), clean. [V, remote as of 2026-12-10 fetch]
+- API `main` is `7d9978f` (2026-12-26) as of 2026-12-27 (was `4210233` on 2026-12-14). [V from `git log origin/main`] Whether Render deployed it was checked only through `/health`.
+- App `main` is `e054a83` (2026-12-27). [V, `git log origin/main` of the tenant repo on 2026-12-27]
 - Recent API work, all merged [V]: the AI answers a bare "hello" with its own greeting (api `4ad6972`); visitors named "Visitor" are never stored and the inbox shows name, then email, then phone, then "Anonymous visitor" plus a short id (`4a75fb9`, `e210e18`); several allowed domains with wildcards for domain restriction (`9a6d1c0`, Pro; `*.domain` means subdomains only, `myapp-*.vercel.app` matches preview deployments, wildcards over shared suffixes like `*.vercel.app` are rejected); the AI agent as a conversation assignee that answers all messages (assign-to-AI); Helply event forwarding, a replies poller and a "discard only if a person took over" rule (`096cee3` to `4210233`); `metadata.userId` on request logs for signed-in tenants and agents (`0905c43`); `ChatFlow.getVisitorId()` and `onVisitorId` in the widget (`e0de48b`); `robots.txt` that blocks crawlers except the widget script (`d9ea539`, another session's work).
 - Recent app work, all merged [V]: full restyle (chat, inbox, settings, profile, agents, properties, billing, AI screens), reply quotes and reactions, idempotent sends, swipe actions in the inbox, assign-to-AI, "now" timestamps, live inbox updates that survive reconnects, visitor `displayName`, and a "More Allowed Domains" editor on the property screen.
 - Production data change made 2026-12-10, with Kevin's explicit yes in chat: for the FYP tenant (id ending `…cd51`), the name of 5,088 visitors that was exactly "Visitor" was set to empty. 0 remain. The one-off script is `api/scripts/clear-placeholder-visitor-names.js` (dry run by default). [D this record; the script is in `main`]
 - Kevin tested the AI greeting on the live FYP widget on 2026-12-09 (screenshot). It replied with the property's offline welcome text, which read wrong from the AI, so the greeting was changed to its own line ("Hi there! Welcome to <business>. How can I help you today?", `fix/ai-greeting-text`, merged). Not re-tested live since. [D]
 
 **Built but not on Kevin's phone [V/D]**
-- Last iOS build: **1.0.3, build 13**, uploaded to TestFlight and sent over the air on 2026-12-10. It was built before the inbox commits `5e5b915` and `2a6f0a6` and before the allowed-domains editor `f3d4b91`, so those are not in it. Next build must be **14 or higher**: the number is hard-coded in `tenant/ios/Runner.xcodeproj/project.pbxproj` (`FLUTTER_BUILD_NUMBER`) and overrides `pubspec.yaml`.
-- TestFlight uploads work from the Mac mini through the saved API key with `xcrun altool` (key location in `~/.ota-ship/asc.env`; do not print its values).
+- Last iOS builds (2026-12-27): build 16 on TestFlight, build 17 ad hoc over the air (embed snippet fix `42aa716`). The version now comes only from `pubspec.yaml` (`1.0.3+17`, `e054a83`); the hard-coded override in `project.pbxproj` is gone, so bump the build number in `pubspec.yaml`. History: build 13 was sent 2026-12-10 before the inbox commits. [V from tenant git log; which build went where is per the brief]
+- TestFlight uploads use the saved API key with `xcrun altool` (key location in `~/.ota-ship/asc.env`; do not print its values). Run it from the MacBook; the Mac mini is retired.
 
 **Open known limitations**
 - Site indexing now reads `sitemap.xml` (PR #5) and can render JavaScript-only pages through a separate worker (PR #6, #7), only when `RENDER_WORKER_ENABLED=true` with URL and secret set on the API. Live proof 2026-12-26; whether it is enabled on the API now is [?]. See `core/PROGRESS.md`.
-- `npm audit`: triaged 2026-12-26, 49 findings down to 20 (PR #10); mongoose 9 upgrade in progress as its own PR. [V]
+- `npm audit`: 49 findings down to 18, 0 critical (PR #10 triage, PR #13 mongoose 9). Remaining: `firebase-admin` major, `nodemon` (dev), `cheerio` chain. [V, rerun 2026-12-27]
+- Part C email hardening is live in code but not rolled out: `scripts/backfill-email-keys.js` not applied, `EMAIL_VERIFICATION_GATE` off. See `core/PROGRESS.md`. [V code; rollout state per the brief]
 - Visitors and the widget: the widget reads `localStorage` keys `cf_vid_/cf_vt_/cf_cid_<widgetId>`. A host wrapper that deletes `cf_vt_` makes the visitor a new person, because since the 2026-09 security pass a visitor id alone no longer resumes a session. [V]
 - (Closed 2026-12-26) Texify "Sign in with ChatFlow" account linking no longer exists; the endpoints were removed in PR #8.
 - Not verified against a real Helply or a real browser: the replies poller, discard rule and typing keep-alive (tested only against a fake Helply). [D PROGRESS.md 2026-12-12]
@@ -103,9 +105,9 @@ Environments: production only. There is no staging. Tests use an in-memory Mongo
 
 There is no current master plan. The documented plan is stale: `core/PROGRESS.md` "Next Steps" and `core/PLAN.md` describe 2026-09 work (Pass 2 widget and API, Pass 3 payments, AI auto-reply Phases A1 to A7). Those items are built. What is open, in the order I would propose:
 
-1. (Done: build 14 merged 2026-12-14; build 15 on the new host is on TestFlight and over the air, [?] not seen in git.) Original text: Build 14 to TestFlight and over the air (includes the inbox fixes, the allowed-domains editor, and anything else merged).
-2. Refresh `core/PROGRESS.md`: its header and Status Snapshot are from September and its newest entries are 2026-12-12. Work from 2026-12-09/10 (greeting, visitor label, domain list, FYP clean-up) is not recorded there.
-3. Triage the 28 `npm audit` findings.
+1. (Done) Builds 14 to 17 shipped; see section 6.
+2. (Done 2026-12-27) `core/PROGRESS.md` refreshed.
+3. (Done) `npm audit` triaged and mongoose 9 merged: 18 findings, 0 critical. Open: Part C rollout (backfill, then the gate).
 4. Decide on better website indexing (sitemap and JavaScript pages) for single-page-app customers.
 5. Later passes in `core/PROGRESS.md` that were never started: in-app notification center, a published integration package, Texify integration beyond account linking.
 
@@ -170,7 +172,7 @@ fac9077 2026-12-09 feat(chat): reply quotes, reactions, idempotent sends, transl
 714dd3f 2026-12-09 style(tenant): restyle settings page (profile card, icon-tile rows, flat logout); drop dead legal rows; fix initials regex
 ```
 
-**Deploy triggers:** push to `chatflow-api` `main` auto-deploys to Render (about 80 seconds). [D PROGRESS.md] `chatflow_tenant` has no deploy trigger; iOS builds are made by hand on the Mac mini (or, by Kevin's explicit exception, on the MacBook) and shipped with `ota-ship` or `altool`. Author rule: no Claude attribution in commits or PRs (section 4).
+**Deploy triggers:** push to `chatflow-api` `main` auto-deploys to Render (about 80 seconds). [D PROGRESS.md] `chatflow_tenant` has no deploy trigger; iOS builds are made by hand on the MacBook (the Mac mini is retired) and shipped with `ota-ship` or `altool`. Author rule: no Claude attribution in commits or PRs (section 4).
 
 ## 11. Doc index
 
