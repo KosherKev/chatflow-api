@@ -204,6 +204,9 @@ const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {})
   io.to(tenantRoom(String(tenantId))).emit("conversation:updated", {
     conversationId: convo._id, status: "pending", aiHandled: false, needsHuman: true, reason,
   });
+  // This very visitor message already emailed/pushed the offline agents as a "New chat" (the
+  // socket handler flags it). They were told a minute ago; do not send a second pair.
+  if (convo.agentsNotifiedByThisMessage) return;
   try {
     const [agents, property, visitor] = await Promise.all([
       Agent.find({ tenantId, status: "active" }).select("email fcmTokens").lean(),
@@ -243,7 +246,7 @@ const answerPending = async ({ io, conversationId }) => {
   return maybeReply({ io, property, conversationId, content: waiting.join("\n"), agentOnline: false });
 };
 
-const maybeReply = async ({ io, property, conversationId, content, agentOnline: online }) => {
+const maybeReply = async ({ io, property, conversationId, content, agentOnline: online, agentsNotified = false }) => {
   const c = cfg();
   let lockHeld = false;
   let reservation = null;
@@ -264,6 +267,7 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
 
     const convo = await Conversation.findById(conversationId);
     if (!convo || convo.status === "closed") return { handled: false, reason: "closed" };
+    convo.agentsNotifiedByThisMessage = agentsNotified; // plain property, never saved; read by handBack
     // AI agent assigned to this chat: no reply cap / cooldown / "agent online" gate,
     // whole-history context, and failures hand the chat back instead of going quiet.
     const aiMode = !!convo.aiHandled;

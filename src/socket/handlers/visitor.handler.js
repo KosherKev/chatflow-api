@@ -262,6 +262,7 @@ const visitorHandler = (io, socket) => {
         status: "active",
       });
 
+      let agentsNotified = false; // this message already sent the New chat email/push
       if (!onlineAgent && shouldNotify) {
         // Fetch all offline active agents with their FCM tokens + email
         const offlineAgents = await Agent.find({
@@ -271,6 +272,7 @@ const visitorHandler = (io, socket) => {
         }).select("email fcmTokens").lean();
 
         if (offlineAgents.length > 0) {
+          agentsNotified = true;
           const agentEmails = offlineAgents.map((a) => a.email);
 
           // ── Email notification (existing) ────────────────────────────────────
@@ -313,7 +315,7 @@ const visitorHandler = (io, socket) => {
       let aiHandled = false;
       // Always asked, even with an agent online: a Helply-linked property still records the message.
       aiHandled = (await aiReply.maybeReply({
-        io, property, conversationId: convo._id, content: content.trim(), agentOnline: !!onlineAgent,
+        io, property, conversationId: convo._id, content: content.trim(), agentOnline: !!onlineAgent, agentsNotified,
       })).handled;
 
       if (isNewConvo && !onlineAgent && !aiHandled && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
