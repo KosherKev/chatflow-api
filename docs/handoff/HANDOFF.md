@@ -83,13 +83,13 @@ Environments: production only. There is no staging. Tests use an in-memory Mongo
 - Kevin tested the AI greeting on the live FYP widget on 2026-12-09 (screenshot). It replied with the property's offline welcome text, which read wrong from the AI, so the greeting was changed to its own line ("Hi there! Welcome to <business>. How can I help you today?", `fix/ai-greeting-text`, merged). Not re-tested live since. [D]
 
 **Built but not on Kevin's phone [V/D]**
-- Last iOS builds (2026-12-27): build 16 on TestFlight, build 17 ad hoc over the air (embed snippet fix `42aa716`). The version now comes only from `pubspec.yaml` (`1.0.3+17`, `e054a83`); the hard-coded override in `project.pbxproj` is gone, so bump the build number in `pubspec.yaml`. History: build 13 was sent 2026-12-10 before the inbox commits. [V from tenant git log; which build went where is per the brief]
+- Last iOS builds (2026-12-27): build 16 (1.0.3) valid on TestFlight, build 17 ad hoc only (not on TestFlight) (embed snippet fix `42aa716`). The version now comes only from `pubspec.yaml` (`1.0.3+17`, `e054a83`); the hard-coded override in `project.pbxproj` is gone, so bump the build number in `pubspec.yaml`. History: build 13 was sent 2026-12-10 before the inbox commits. [V from tenant git log; TestFlight state read back by the planner session]
 - TestFlight uploads use the saved API key with `xcrun altool` (key location in `~/.ota-ship/asc.env`; do not print its values). Run it from the MacBook; the Mac mini is retired.
 
 **Open known limitations**
 - Site indexing now reads `sitemap.xml` (PR #5) and can render JavaScript-only pages through a separate worker (PR #6, #7), only when `RENDER_WORKER_ENABLED=true` with URL and secret set on the API. Live proof 2026-12-26; whether it is enabled on the API now is [?]. See `core/PROGRESS.md`.
 - `npm audit`: 49 findings down to 18, 0 critical (PR #10 triage, PR #13 mongoose 9). Remaining: `firebase-admin` major, `nodemon` (dev), `cheerio` chain. [V, rerun 2026-12-27]
-- Part C email hardening is live in code but not rolled out: `scripts/backfill-email-keys.js` not applied, `EMAIL_VERIFICATION_GATE` off. See `core/PROGRESS.md`. [V code; rollout state per the brief]
+- Part C email hardening: live in code; the email-key backfill was applied 2026-12-27 by Kevin (16 tenants, 25 agents, 0 collisions); `EMAIL_VERIFICATION_GATE` is still off and is Kevin's call. See `core/PROGRESS.md`.
 - Visitors and the widget: the widget reads `localStorage` keys `cf_vid_/cf_vt_/cf_cid_<widgetId>`. A host wrapper that deletes `cf_vt_` makes the visitor a new person, because since the 2026-09 security pass a visitor id alone no longer resumes a session. [V]
 - (Closed 2026-12-26) Texify "Sign in with ChatFlow" account linking no longer exists; the endpoints were removed in PR #8.
 - Not verified against a real Helply or a real browser: the replies poller, discard rule and typing keep-alive (tested only against a fake Helply). [D PROGRESS.md 2026-12-12]
@@ -107,7 +107,7 @@ There is no current master plan. The documented plan is stale: `core/PROGRESS.md
 
 1. (Done) Builds 14 to 17 shipped; see section 6.
 2. (Done 2026-12-27) `core/PROGRESS.md` refreshed.
-3. (Done) `npm audit` triaged and mongoose 9 merged: 18 findings, 0 critical. Open: Part C rollout (backfill, then the gate).
+3. (Done) `npm audit` triaged and mongoose 9 merged: 18 findings, 0 critical. Part C backfill applied 2026-12-27; only the gate decision is open.
 4. Decide on better website indexing (sitemap and JavaScript pages) for single-page-app customers.
 5. Later passes in `core/PROGRESS.md` that were never started: in-app notification center, a published integration package, Texify integration beyond account linking.
 
