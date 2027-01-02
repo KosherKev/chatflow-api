@@ -47,6 +47,12 @@ const conversationSchema = new mongoose.Schema(
     // reply cap), reads the whole history, and the tenant is not notified unless
     // it hands the chat back (can't answer / no credits). assignedAgentId stays null.
     aiHandled: { type: Boolean, default: false },
+    // When the AI last answered this chat WITHOUT handing it back (null = never / cleared). The badge
+    // skips the chat while this is later than lastVisitorMessageAt (notificationBadge.service); the
+    // inbox unread dot (unreadByAgent) is untouched. Cleared by any visitor message, hand-back, agent
+    // reply / assign / close, or switching the AI. Legacy chats have neither field and count as before.
+    aiAnsweredAt: { type: Date, default: null },
+    lastVisitorMessageAt: { type: Date, default: null },
     // Set when the AI handed this chat to people (and they were notified); cleared when a person
     // takes it, it is closed or the AI agent is assigned: makes the handoff alert once-only.
     aiHandoffAt: { type: Date, default: null },

@@ -108,7 +108,7 @@ const uploadAttachment = async (req, res) => {
       });
     } else {
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
-      updates.$set = { aiHandled: false }; // a human replied: they have the chat now
+      updates.$set = { aiHandled: false, aiAnsweredAt: null }; // a human replied: they have the chat now
       if (conversation.status === "pending") {
         updates.$set.status = "open";
         if (req.agent?._id) updates.$set.assignedAgentId = req.agent._id;

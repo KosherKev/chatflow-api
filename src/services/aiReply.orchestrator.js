@@ -237,7 +237,7 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
 const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {}) => {
   const flipped = await Conversation.findOneAndUpdate(
     { _id: convo._id, status: { $ne: "closed" }, $or: [{ aiHandled: true }, { aiHandoffAt: null }] },
-    { $set: { aiHandled: false, status: "pending", aiHandoffAt: new Date() } },
+    { $set: { aiHandled: false, aiAnsweredAt: null, status: "pending", aiHandoffAt: new Date() } },
     { returnDocument: "after" }
   );
   if (!flipped) return;

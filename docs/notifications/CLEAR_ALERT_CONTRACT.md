@@ -44,6 +44,7 @@ An FCM **data-only** message (no `notification` block, nothing is ever shown by 
 ```
 
 - `badge` is the agent's current needs-attention count: the existing badge logic (`GET /agents/me/badge-count`, conversations pending or open with `unreadByAgent > 0`) **minus this conversation**, because the AI just answered it and it no longer needs anyone. The same number is in `aps.badge` (iOS applies it on its own) and in `data.badge` (Android, and for the app to call `setBadge`).
+- **Badge rule (AI-answered chats).** When the AI answers a visitor message without handing the chat back, the API sets `Conversation.aiAnsweredAt`. Until the visitor writes again, that chat no longer counts toward the badge (`GET /agents/me/badge-count`, `aps.badge` and `data.badge` of every push, including this one), so the number does not climb back after the clear. The inbox unread dot (`unreadByAgent`) is unchanged. A new visitor message, a hand-back, an agent reply, assign or close, or switching the AI clears the marker and the chat counts again. Chats without the marker behave as before.
 - It is sent to the latest device token of every active agent of the tenant, at most once per alert.
 - `reason` is `ai_answered` today.
 

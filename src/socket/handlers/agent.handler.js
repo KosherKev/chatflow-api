@@ -140,7 +140,7 @@ const agentHandler = (io, socket) => {
 
       // If conversation was pending, first agent reply opens it
       const updates = { $inc: { unreadByVisitor: 1 }, updatedAt: new Date() };
-      updates.$set = { aiHandled: false }; // a human replied: they have the chat now
+      updates.$set = { aiHandled: false, aiAnsweredAt: null }; // a human replied: they have the chat now
       if (convo.status === "pending") {
         updates.$set.status = "open";
         updates.$set.assignedAgentId = socket.agentId;
@@ -255,7 +255,7 @@ const agentHandler = (io, socket) => {
           tenantId: socket.tenantId,
           assignedAgentId: null,
         },
-        { assignedAgentId: targetAgentId, status: "open", aiHandled: false },
+        { assignedAgentId: targetAgentId, status: "open", aiHandled: false, aiAnsweredAt: null },
         { returnDocument: "after" }
       );
 
@@ -340,7 +340,7 @@ const agentHandler = (io, socket) => {
         async ({ entityId, fromStatuses, toStatus }) => {
           convo = await Conversation.findOneAndUpdate(
             { _id: entityId, tenantId: socket.tenantId, status: { $in: fromStatuses } },
-            { status: toStatus, closedAt: new Date(), aiHandled: false },
+            { status: toStatus, closedAt: new Date(), aiHandled: false, aiAnsweredAt: null },
             { returnDocument: "after" }
           );
           return { matchedCount: convo ? 1 : 0 };

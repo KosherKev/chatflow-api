@@ -138,6 +138,7 @@ const visitorHandler = (io, socket) => {
           status: "pending",
           subject: content.substring(0, 100), // first message = subject
           unreadByAgent: 1,
+          lastVisitorMessageAt: new Date(),
           lastAgentNotifiedAt: new Date(), // this message notifies; start the cooldown now
         });
         isNewConvo = true;
@@ -169,6 +170,7 @@ const visitorHandler = (io, socket) => {
         // Existing conversation — increment unread for agent
         await Conversation.findByIdAndUpdate(convo._id, {
           $inc: { unreadByAgent: 1 },
+          $set: { aiAnsweredAt: null, lastVisitorMessageAt: new Date() }, // visitor wrote again: counts for the badge again
           updatedAt: new Date(),
         });
 
@@ -313,6 +315,9 @@ const visitorHandler = (io, socket) => {
       // is then a no-op. Never blocks the reply path on failure.
       try {
         if (aiResult.handled && (aiResult.kind === "answer" || aiResult.kind === "greeting")) {
+          // Answered without a hand-back: stop counting it in the badge (until the visitor writes again).
+          // Before the clear push, which computes its badge number from the same rule.
+          await notificationBadge.markAiAnswered(convo._id, message.createdAt);
           await newChatAlert.dropHeld(convo._id);          // answered: nothing to tell anyone
           await newChatAlert.clearIfAlerted(convo._id);    // already told (slow AI / timer): take it back
         } else if (alertHeld) {
@@ -444,7 +449,7 @@ const visitorHandler = (io, socket) => {
 
       const convo = await Conversation.findOneAndUpdate(
         { _id: conversationId, visitorId: visitor._id, status: { $ne: "closed" } },
-        { status: "closed", closedAt: new Date(), aiHandled: false, aiHandoffAt: null },
+        { status: "closed", closedAt: new Date(), aiHandled: false, aiAnsweredAt: null, aiHandoffAt: null },
         { returnDocument: "after" }
       );
       if (!convo) return; // not found, not this visitor's, or already closed
