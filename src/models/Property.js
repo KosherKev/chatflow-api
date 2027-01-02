@@ -100,6 +100,17 @@ const propertySchema = new mongoose.Schema(
         relayKeyPrefix: { type: String, default: null },
         // `cursor` of the last GET /v1/relay/replies page handled (ISO time, inclusive on Helply's side).
         repliesCursor: { type: String, default: null, maxlength: 64, select: false },
+        // Content sync to Helply (needs HELPLY_CONTENT_SYNC_ENABLED=true on the server). null = follow `enabled`.
+        syncContent: { type: Boolean, default: null },
+        syncStatus: { type: String, enum: ["idle", "syncing", "synced", "failed", "unavailable", "key_rejected"], default: "idle" },
+        syncedAt: { type: Date, default: null },
+        syncedItems: { type: Number, default: 0 },
+        syncError: { type: String, default: null, maxlength: 300 },
+        syncNote: { type: String, default: null, maxlength: 300 },
+        syncPages: { type: Number, default: 0 },     // pages / documents currently held by Helply from us
+        syncDocs: { type: Number, default: 0 },
+        syncStartedAt: { type: Date, default: null },
+        syncRerun: { type: Boolean, default: false }, // a trigger arrived while a sync was running
       },
       // Pro only: widget appearance (audit F-19). Only allowlisted values —
       // no arbitrary CSS or font URLs.

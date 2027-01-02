@@ -4,7 +4,8 @@
  */
 const KnowledgeSource = require("../../models/KnowledgeSource");
 const KnowledgeChunk = require("../../models/KnowledgeChunk");
-const { chunkText } = require("./chunker");
+const KnowledgePage = require("../../models/KnowledgePage");
+const { chunkText, csvToText } = require("./chunker");
 const { tokenize } = require("./tokenize");
 
 const LIMITS = {
@@ -19,6 +20,7 @@ class KnowledgeError extends Error {
 
 const removeSource = async (sourceId) => {
   await KnowledgeChunk.deleteMany({ sourceId });
+  await KnowledgePage.deleteMany({ sourceId });
   await KnowledgeSource.deleteOne({ _id: sourceId });
 };
 
@@ -45,6 +47,7 @@ const addSource = async ({ property, type, title, content, format = "text", repl
   // failure never leaves the property with a hole in its knowledge.
   const source = await KnowledgeSource.create({
     propertyId: property._id, tenantId: property.tenantId, type, title,
+    syncText: (format === "csv" ? csvToText(text.replace(/\r\n?/g, "\n")) : text).slice(0, 100000),
     status: "ready", charCount: text.length, chunkCount: chunks.length, lastIndexedAt: new Date(),
   });
   try {

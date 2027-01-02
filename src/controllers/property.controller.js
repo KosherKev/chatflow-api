@@ -5,6 +5,7 @@ const { success, created, error, badRequest, notFound, forbidden } = require("..
 const { getEffectivePlanForRequest } = require("../services/entitlement.service");
 const inlet = require("../services/inlet.service");
 const helply = require("../services/helply.service");
+const contentSync = require("../services/helplyContentSync.service");
 
 // helper — resolve tenantId from either tenant or agent on req
 const resolveTenantId = (req) => (req.tenant?._id || req.agent?.tenantId).toString();
@@ -129,6 +130,7 @@ const updateProperty = async (req, res) => {
     if (!property) return notFound(res, "Property not found");
 
     const { name, domain, settings } = req.body;
+    const syncWasOn = contentSync.wantsSync(property);
 
     if (name) property.name = name;
     if (domain !== undefined) property.domain = domain;
@@ -190,6 +192,8 @@ const updateProperty = async (req, res) => {
             }
           }
           property.settings.helply.baseUrl = baseUrl;
+          // A new address or key gets a fresh chance: forget an earlier "unavailable" / "key rejected".
+          if ((key || h.baseUrl !== undefined) && property.settings.helply.syncStatus !== "syncing") property.settings.helply.syncStatus = "idle";
           if (key) {
             property.settings.helply.relayKeyEnc = helply.encrypt(key);
             property.settings.helply.relayKeyPrefix = key.slice(0, 12);
@@ -201,6 +205,7 @@ const updateProperty = async (req, res) => {
           }
           property.settings.helply.enabled = !!h.enabled;
         }
+        if (h.syncContent !== undefined) property.settings.helply.syncContent = !!h.syncContent;
       }
 
       // Extra allowed domains (Pro). Clearing the list is always allowed.
@@ -233,6 +238,8 @@ const updateProperty = async (req, res) => {
     }
 
     await property.save();
+    // Helply first switched on (or content sync switched back on): send the content. Fire and forget.
+    if (!syncWasOn && contentSync.wantsSync(property)) contentSync.trigger(property._id, "all");
     const out = property.toObject();
     out.settings.helply = helply.publicSettings(property);
     return success(res, { property: out }, "Property updated successfully");
@@ -252,6 +259,7 @@ const deleteProperty = async (req, res) => {
 
     property.isActive = false;
     await property.save();
+    contentSync.purgeOnDelete(property._id); // clears Helply's copy of the content; never blocks or fails the delete
     inlet.audit({
       type: "admin_action", actorLabel: inlet.actorFromRequest(req), action: "property.deleted",
       targetType: "property", targetId: property._id,

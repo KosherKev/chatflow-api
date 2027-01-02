@@ -5,6 +5,9 @@
  */
 const KnowledgeSource = require("../../models/KnowledgeSource");
 const KnowledgeChunk = require("../../models/KnowledgeChunk");
+const KnowledgePage = require("../../models/KnowledgePage");
+const { buildPageDocs } = require("./pages");
+const contentSync = require("../helplyContentSync.service");
 const { crawlSite, normalizeStart } = require("./crawler");
 const { SsrfError, FetchError } = require("./safeFetch");
 const { chunkText } = require("./chunker");
@@ -121,14 +124,22 @@ const runIndex = async ({ source, property, fetchOptions, limits, renderer }) =>
     if (!docs.length) throw new FetchError("There's no room left in this property's knowledge base. Remove something first.", "NO_ROOM");
 
     await KnowledgeChunk.insertMany(docs);
+    // Full page text for the Helply content sync: same generation (`batch`), written before anything old is removed.
+    // A failure here must never fail the index: the old pages simply stay.
+    let pagesWritten = false;
+    try { await KnowledgePage.insertMany(buildPageDocs(result.pages, { propertyId: property._id, sourceId: source._id, batch })); pagesWritten = true; }
+    catch (err) { console.error("page text save failed:", err.message); await KnowledgePage.deleteMany({ sourceId: source._id, batch }).catch(() => {}); }
     // Deleted mid-insert? Clean up what we just wrote and stop.
-    if (!(await KnowledgeSource.exists({ _id: source._id }))) { await KnowledgeChunk.deleteMany({ sourceId: source._id }); return; }
+    if (!(await KnowledgeSource.exists({ _id: source._id }))) { await KnowledgeChunk.deleteMany({ sourceId: source._id }); await KnowledgePage.deleteMany({ sourceId: source._id }); return; }
     await KnowledgeChunk.deleteMany({ sourceId: source._id, batch: { $ne: batch } }); // swap: old generation goes
+    if (pagesWritten) await KnowledgePage.deleteMany({ sourceId: source._id, batch: { $ne: batch } }).catch((err) => console.error("old page cleanup failed:", err.message));
     await KnowledgeSource.updateOne({ _id: source._id }, { $set: {
       status: "ready", error: null, lastIndexedAt: new Date(), pagesIndexed: pagesUsed, chunkCount: docs.length, charCount: chars,
       note: (cut ? `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}; stopped at a size or page limit.` : `Indexed ${pagesUsed} page${pagesUsed === 1 ? "" : "s"}.`)
         + (result.rendered ? ` ${result.rendered} needed JavaScript to display.` : ""),
     } });
+    // Fire and forget: never delays or fails the index (no-op unless HELPLY_CONTENT_SYNC_ENABLED=true).
+    try { if (pagesWritten) contentSync.trigger(property._id, "pages"); } catch (err) { console.warn("helply sync trigger failed:", err.message); }
   } catch (err) {
     const message = userMessage(err);
     const hasOld = await KnowledgeChunk.exists({ sourceId: source._id });

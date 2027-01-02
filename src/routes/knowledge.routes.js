@@ -18,6 +18,7 @@ router.get("/", controller.list);
 router.post("/text", requirePro, controller.addText);
 router.post("/file", requirePro, knowledgeFile, controller.addFile);
 router.post("/site/reindex", requirePro, controller.reindexSite);
+router.post("/sync-helply", requirePro, controller.syncHelply);
 router.post("/search", controller.search);
 router.delete("/:sourceId", [param("sourceId").isMongoId()], controller.remove);
 

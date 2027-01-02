@@ -21,6 +21,8 @@ const knowledgeSourceSchema = new mongoose.Schema(
     note: { type: String, default: null },                 // e.g. "stopped at the page limit"
     indexStartedAt: { type: Date, default: null },
     reindexAttempts: { type: [Date], default: [] },        // last 24 h, for rate limiting
+    // Text/file sources: the text as sent to Helply (CSV already converted, cut at 100,000 chars). Only read by the content sync.
+    syncText: { type: String, default: null, select: false },
     renderUsage: { type: [{ _id: false, at: Date, pages: Number }], default: [] }, // JS-rendered pages, for the per-tenant daily cap
   },
   { timestamps: true }

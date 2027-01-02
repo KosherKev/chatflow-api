@@ -62,7 +62,8 @@ const call = async (link, method, path, body, timeoutMs) => {
     const json = await res.json().catch(() => null);
     // Helply errors are { error: { code, message } }; `code` is always a string or null.
     const code = [json?.error?.code, json?.code, json?.error].find((v) => typeof v === "string") || null;
-    return { ok: res.ok, status: res.status, code, data: json };
+    const resetSec = Number(res.headers.get("ratelimit-reset") || res.headers.get("retry-after"));
+    return { ok: res.ok, status: res.status, code, data: json, ...(resetSec > 0 ? { retryAfterMs: resetSec * 1000 } : {}) };
   } catch (err) {
     return { ok: false, status: 0, code: "unreachable", error: err.name === "TimeoutError" ? "timeout" : "network" };
   }
@@ -90,7 +91,11 @@ const linkFor = (property) => {
 /** Safe view of the settings for API responses: never the key. */
 const publicSettings = (property) => {
   const h = property?.settings?.helply || {};
-  return { enabled: !!h.enabled, baseUrl: h.baseUrl || null, hasKey: !!h.relayKeyPrefix, keyPrefix: h.relayKeyPrefix || null };
+  return {
+    enabled: !!h.enabled, baseUrl: h.baseUrl || null, hasKey: !!h.relayKeyPrefix, keyPrefix: h.relayKeyPrefix || null,
+    syncContent: h.syncContent ?? !!h.enabled, syncStatus: h.syncStatus || "idle", syncedAt: h.syncedAt || null,
+    syncedItems: h.syncedItems || 0, syncError: h.syncError || null, syncNote: h.syncNote || null,
+  };
 };
 
 const deliverEvent = async (conversationId, type, text) => {
@@ -131,6 +136,6 @@ const notifyEvent = (conversationId, type, text) => {
 const isTakeover = (before) => !!before && (before.status === "pending" || !!before.aiHandled);
 
 module.exports = {
-  encrypt, decrypt, normalizeBaseUrl, getConfig, relayMessage, getReplies, sendEvent, linkFor, publicSettings, notifyEvent, isTakeover,
+  encrypt, decrypt, normalizeBaseUrl, call, getConfig, relayMessage, getReplies, sendEvent, linkFor, publicSettings, notifyEvent, isTakeover,
   GENERIC_FALLBACK,
 };

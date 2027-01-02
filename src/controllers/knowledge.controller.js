@@ -4,6 +4,8 @@ const KnowledgeSource = require("../models/KnowledgeSource");
 const ingest = require("../services/knowledge/ingest");
 const siteIndexer = require("../services/knowledge/siteIndexer");
 const { FetchError } = require("../services/knowledge/safeFetch");
+const contentSync = require("../services/helplyContentSync.service");
+const helplyService = require("../services/helply.service");
 const { retrieve } = require("../services/knowledge/retrieve");
 const { success, created, error, badRequest, notFound } = require("../utils/apiResponse");
 
@@ -27,7 +29,9 @@ const list = async (req, res) => {
     const property = await loadProperty(req);
     if (!property) return notFound(res, "Property not found");
     const sources = await KnowledgeSource.find({ propertyId: property._id }).sort({ createdAt: -1 });
-    return success(res, { sources: sources.map(view), limits: ingest.LIMITS });
+    const hp = await Property.findById(property._id).select("settings.helply");
+    const { syncContent, syncStatus, syncedAt, syncedItems, syncError, syncNote } = helplyService.publicSettings(hp);
+    return success(res, { sources: sources.map(view), limits: ingest.LIMITS, helplySync: { syncContent, syncStatus, syncedAt, syncedItems, syncError, syncNote } });
   } catch (err) { return fail(res, err); }
 };
 
@@ -39,6 +43,7 @@ const addText = async (req, res) => {
     if (typeof title !== "string" || !title.trim()) return badRequest(res, "title is required");
     if (typeof content !== "string") return badRequest(res, "content must be text");
     const source = await ingest.addSource({ property, type: "text", title: title.trim().slice(0, 200), content });
+    contentSync.trigger(property._id, "documents");
     return created(res, { source: view(source) }, "Added to knowledge base");
   } catch (err) { return fail(res, err); }
 };
@@ -60,6 +65,7 @@ const addFile = async (req, res) => {
       property, type: "file", title: name, content: text.replace(/^﻿/, ""),
       format: name.toLowerCase().endsWith(".csv") ? "csv" : "text",
     });
+    contentSync.trigger(property._id, "documents");
     return created(res, { source: view(source) }, "Added to knowledge base");
   } catch (err) { return fail(res, err); }
 };
@@ -72,6 +78,7 @@ const remove = async (req, res) => {
     const source = await KnowledgeSource.findOne({ _id: req.params.sourceId, propertyId: property._id });
     if (!source) return notFound(res, "Knowledge item not found");
     await ingest.removeSource(source._id);
+    contentSync.trigger(property._id, source.type === "site" ? "pages" : "documents");
     return success(res, {}, "Removed");
   } catch (err) { return fail(res, err); }
 };
@@ -89,6 +96,26 @@ const reindexSite = async (req, res) => {
   }
 };
 
+// "Sync now": send the site pages and owner texts/files to Helply in the background (202); poll GET / for status.
+const syncHelply = async (req, res) => {
+  try {
+    const property = await loadProperty(req);
+    if (!property) return notFound(res, "Property not found");
+    const r = await contentSync.start(property._id, { scope: "all", manual: true });
+    const why = {
+      disabled: "Content sync to Helply isn't switched on for this server.",
+      helply_off: "Turn on Helply for this property first.",
+      sync_off: "Content sync is switched off for this property.",
+      busy: "A sync is already running. Check back in a minute.",
+      not_found: "Property not found",
+    };
+    if (!r.claimed) return res.status(r.reason === "not_found" ? 404 : 409).json({ status: "error", code: `SYNC_${String(r.reason).toUpperCase()}`, message: why[r.reason] || "Couldn't start the sync." });
+    const fresh = await Property.findById(property._id).select("settings.helply");
+    const { syncStatus, syncedAt, syncedItems, syncError, syncNote } = helplyService.publicSettings(fresh);
+    return res.status(202).json({ status: "success", message: "Sync started", data: { helplySync: { syncStatus, syncedAt, syncedItems, syncError, syncNote } } });
+  } catch (err) { return fail(res, err); }
+};
+
 // What would the AI find for this question? No model call, no credits.
 const search = async (req, res) => {
   try {
@@ -101,4 +128,4 @@ const search = async (req, res) => {
   } catch (err) { return fail(res, err); }
 };
 
-module.exports = { list, addText, addFile, remove, search, reindexSite };
+module.exports = { list, addText, addFile, remove, search, reindexSite, syncHelply };
