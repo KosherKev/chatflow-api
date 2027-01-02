@@ -24,6 +24,7 @@ const Visitor = require("../models/Visitor");
 const emailService = require("./email.service");
 const fcmService = require("./fcm.service");
 const notificationBadge = require("./notificationBadge.service");
+const newChatAlert = require("./newChatAlert.service");
 
 // inlet flag that can switch AI replies off without a redeploy. Fails open: a missing
 // flag, an unconfigured inlet or an inlet outage leave AI on. AI_REPLY_ENABLED=false
@@ -58,6 +59,16 @@ const greetingFor = (name) => (name ? `Hi there! Welcome to ${String(name).slice
 // Helply's documented reasons for answering with no reply. Anything else without text or a
 // needs-a-person flag is a failed AI reply and must go to a person (see helplyReply).
 const KNOWN_SUPPRESS = new Set(["agent_online", "human_taken_over", "ai_paused", "cap_reached", "outside_hours", "needs_human"]);
+
+// Per-conversation limits, shared by maybeReply (both paths) and willAttempt so they cannot drift.
+// Returns "handed_off" (Helply only), "cap", "cooldown" or null. `aiMsgs` are the chat's AI messages, newest first.
+const limitReason = ({ convo, c, aiMode, helply = false, aiMsgs, now = Date.now() }) => {
+  if (aiMode) return null;
+  if (helply && convo.aiHandoffAt) return "handed_off";
+  if (aiMsgs.filter((m) => m.aiKind === "answer").length >= c.maxReplies) return "cap";
+  if (aiMsgs[0] && now - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return "cooldown";
+  return null;
+};
 
 const agentOnline = (tenantId) => Agent.exists({ tenantId, isOnline: true, status: "active" });
 
@@ -135,16 +146,14 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
 
   // Already handed to a person (until one replies, assigns or the chat is closed): record the message
   // for Helply's transcript but do not call the AI again, spend a credit or notify anyone.
-  if (!aiMode && convo.aiHandoffAt) {
-    helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {});
-    return { handled: false, reason: "handed_off" };
-  }
-
   const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
-  const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
   const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
-  if (!aiMode && answers >= c.maxReplies) { helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {}); return { handled: false, reason: "cap" }; }
-  if (!aiMode && aiMsgs[0] && Date.now() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+  const limited = limitReason({ convo, c, aiMode, helply: true, aiMsgs });
+  if (limited === "handed_off" || limited === "cap") {
+    helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {});
+    return { handled: false, reason: limited };
+  }
+  if (limited === "cooldown") return { handled: false, reason: "cooldown" };
 
   const reservation = await credits.reserve(tenantId, { ref: String(convo._id) });
   if (!reservation.ok) {
@@ -238,6 +247,10 @@ const handBack = async (io, convo, tenantId, { content = "", reason = "" } = {})
   // This very visitor message already emailed/pushed the offline agents as a "New chat" (the
   // socket handler flags it). They were told a minute ago; do not send a second pair.
   if (convo.agentsNotifiedByThisMessage) return;
+  // The New chat alert for this message was HELD (newChatAlert.service): this hand-back is the one
+  // notification. Claim the hold; if someone else already took it (timer sent it, or a person
+  // cancelled it) there is nothing to send. Never a second pair.
+  if (convo.alertHeld && !(await newChatAlert.claimHeld(convo._id))) return;
   try {
     const [agents, property, visitor] = await Promise.all([
       Agent.find({ tenantId, status: "active" }).select("email fcmTokens").lean(),
@@ -277,32 +290,64 @@ const answerPending = async ({ io, conversationId }) => {
   return maybeReply({ io, property, conversationId, content: waiting.join("\n"), agentOnline: false });
 };
 
-const maybeReply = async ({ io, property, conversationId, content, agentOnline: online, agentsNotified = false }) => {
+// The free gates, in order, shared by maybeReply and willAttempt. `ok: false` carries the reason
+// maybeReply returns; `ok: true` carries what the rest of the run needs.
+const gateCheck = async ({ property, conversationId, online }) => {
   const c = cfg();
+  const tenantId = property.tenantId;
+  if (!c.enabled) return { ok: false, reason: "disabled" };
+  if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { ok: false, reason: "disabled" };
+  // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
+  const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
+  const convoPre = await Conversation.findById(conversationId).select("aiHandled").lean();
+  if (!fresh?.isActive || (!fresh.settings?.aiAutoReply?.enabled && !convoPre?.aiHandled)) return { ok: false, reason: "property_off" };
+  if ((await getEffectivePlan(tenantId)) !== "pro") return { ok: false, reason: "not_pro" };
+
+  const link = helply.linkFor(fresh);
+  if (!link && !aiReplyService.isConfigured()) return { ok: false, reason: "disabled" };
+
+  const convo = await Conversation.findById(conversationId);
+  if (!convo || convo.status === "closed") return { ok: false, reason: "closed" };
+  // AI agent assigned to this chat: no reply cap / cooldown / "agent online" gate,
+  // whole-history context, and failures hand the chat back instead of going quiet.
+  const aiMode = !!convo.aiHandled;
+  const isOnline = aiMode ? false : (online ?? !!(await agentOnline(tenantId)));
+  return { ok: true, c, fresh, link, convo, aiMode, isOnline };
+};
+
+/**
+ * Will the AI try to answer this message? Same gates as maybeReply (gateCheck + limitReason), plus
+ * the two that only show at run time: a run already in progress (lock) and no credits (a bare
+ * greeting costs none). Read-only: takes no lock and no credit. Used to decide whether to HOLD the
+ * New chat alert. Any doubt or error -> false, so the alert goes out immediately as it always did.
+ */
+const willAttempt = async ({ property, conversationId, content, agentOnline: online }) => {
+  try {
+    const g = await gateCheck({ property, conversationId, online });
+    if (!g.ok || g.isOnline) return false;
+    if (g.convo.aiLockUntil && new Date(g.convo.aiLockUntil).getTime() > Date.now()) return false;
+    const aiMsgs = await Message.find({ conversationId: g.convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
+    if (limitReason({ convo: g.convo, c: g.c, aiMode: g.aiMode, helply: !!g.link, aiMsgs })) return false;
+    if (!isGreeting(content) && (await credits.getBalance(property.tenantId)) <= 0) return false;
+    return true;
+  } catch (e) {
+    console.error("willAttempt failed:", e.message);
+    return false;
+  }
+};
+
+const maybeReply = async ({ io, property, conversationId, content, agentOnline: online, agentsNotified = false, alertHeld = false }) => {
   let lockHeld = false;
   let reservation = null;
   let handoffCtx = null;
   const tenantId = property.tenantId;
   try {
     // ── free gates ──────────────────────────────────────────────────────────
-    if (!c.enabled) return { handled: false, reason: "disabled" };
-    if (!inlet.isFlagEnabled(AI_FLAG, { stableUserId: tenantId, fallback: true })) return { handled: false, reason: "disabled" };
-    // Re-read the property: the caller's copy may be stale, and the switch must be honoured immediately.
-    const fresh = await Property.findById(property._id).select("name tenantId settings.aiAutoReply settings.helply.enabled settings.helply.baseUrl +settings.helply.relayKeyEnc isActive");
-    const convoPre = await Conversation.findById(conversationId).select("aiHandled").lean();
-    if (!fresh?.isActive || (!fresh.settings?.aiAutoReply?.enabled && !convoPre?.aiHandled)) return { handled: false, reason: "property_off" };
-    if ((await getEffectivePlan(tenantId)) !== "pro") return { handled: false, reason: "not_pro" };
-
-    const link = helply.linkFor(fresh);
-    if (!link && !aiReplyService.isConfigured()) return { handled: false, reason: "disabled" };
-
-    const convo = await Conversation.findById(conversationId);
-    if (!convo || convo.status === "closed") return { handled: false, reason: "closed" };
-    convo.agentsNotifiedByThisMessage = agentsNotified; // plain property, never saved; read by handBack
-    // AI agent assigned to this chat: no reply cap / cooldown / "agent online" gate,
-    // whole-history context, and failures hand the chat back instead of going quiet.
-    const aiMode = !!convo.aiHandled;
-    const isOnline = aiMode ? false : (online ?? !!(await agentOnline(tenantId)));
+    const g = await gateCheck({ property, conversationId, online });
+    if (!g.ok) return { handled: false, reason: g.reason };
+    const { c, fresh, link, convo, aiMode, isOnline } = g;
+    convo.agentsNotifiedByThisMessage = agentsNotified; // plain properties, never saved; read by handBack
+    convo.alertHeld = alertHeld;
 
     if (link) {
       if (isOnline) return await helplyReply({ io, fresh, link, convo, content, c, online: true, aiMode });
@@ -330,10 +375,9 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
     lockHeld = true;
 
     const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
-    const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
     const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
-    if (!aiMode && answers >= c.maxReplies) return { handled: false, reason: "cap" };
-    if (!aiMode && aiMsgs[0] && now.getTime() - new Date(aiMsgs[0].createdAt).getTime() < c.minIntervalMs) return { handled: false, reason: "cooldown" };
+    const limited = limitReason({ convo, c, aiMode, aiMsgs, now: now.getTime() });
+    if (limited) return { handled: false, reason: limited };
 
     // ── greeting (free): a bare "hello" gets a hello back, once per conversation ──
     if (isGreeting(content)) {
@@ -415,4 +459,4 @@ const maybeReply = async ({ io, property, conversationId, content, agentOnline: 
   }
 };
 
-module.exports = { maybeReply, answerPending, isGreeting };
+module.exports = { maybeReply, answerPending, isGreeting, willAttempt };

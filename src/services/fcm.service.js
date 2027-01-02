@@ -65,6 +65,16 @@ const _init = () => {
 // Initialise on module load
 _init();
 
+// ── Stable per-conversation identifier ────────────────────────────────────────
+// Every alert push for a conversation carries the SAME tag (Android notification.tag) and thread id
+// (iOS aps.thread-id), derived from the conversation id, so the silent "clear" push (and the app)
+// can find and remove it. Contract: docs/notifications/CLEAR_ALERT_CONTRACT.md.
+const chatTag = (conversationId) => `chat_${conversationId}`;
+const tagFields = (data) => {
+  const id = data && data.conversationId;
+  return id ? { tag: chatTag(id), threadId: chatTag(id) } : {};
+};
+
 // ── Internal send helper ──────────────────────────────────────────────────────
 
 /**
@@ -91,6 +101,7 @@ const _send = async (token, notification, data = {}, badge = undefined) => {
         notification: {
           sound: "default",
           channelId: "chatflow_messages",
+          ...(tagFields(data).tag ? { tag: tagFields(data).tag } : {}),
           ...(badge !== undefined ? { notificationCount: badge } : {}),
         },
       },
@@ -98,6 +109,7 @@ const _send = async (token, notification, data = {}, badge = undefined) => {
         payload: {
           aps: {
             sound: "default",
+            ...(tagFields(data).threadId ? { threadId: tagFields(data).threadId } : {}),
             ...(badge !== undefined ? { badge } : {}),
           },
         },
@@ -140,11 +152,12 @@ const _sendMulticast = async (tokens, notification, data = {}, badge = undefined
         notification: {
           sound: "default",
           channelId: "chatflow_messages",
+          ...(tagFields(data).tag ? { tag: tagFields(data).tag } : {}),
           ...(badge !== undefined ? { notificationCount: badge } : {}),
         },
       },
       apns: {
-        payload: { aps: { sound: "default", ...(badge !== undefined ? { badge } : {}) } },
+        payload: { aps: { sound: "default", ...(tagFields(data).threadId ? { threadId: tagFields(data).threadId } : {}), ...(badge !== undefined ? { badge } : {}) } },
       },
     });
 
@@ -163,7 +176,50 @@ const _sendMulticast = async (tokens, notification, data = {}, badge = undefined
   }
 };
 
+/**
+ * Silent multicast: a data-only message (no notification block) that wakes the app in the
+ * background. Builds the exact message; exported via sendClearChatAlertPush.
+ */
+const buildClearMessage = (conversationId, badge, reason) => ({
+  data: {
+    type: "clear_chat_alert",
+    conversationId: String(conversationId),
+    reason: String(reason || "ai_answered"),
+    tag: chatTag(conversationId),
+    ...(badge !== undefined ? { badge: String(badge) } : {}),
+  },
+  android: { priority: "high", ttl: 3600 * 1000 },
+  apns: {
+    headers: { "apns-priority": "5", "apns-push-type": "background" },
+    payload: { aps: { contentAvailable: true, ...(badge !== undefined ? { badge } : {}) } },
+  },
+});
+
 // ── Public API ─────────────────────────────────────────────────────────────────
+
+/**
+ * Silent "clear" push: the AI answered a chat whose New chat alert already went out, so remove
+ * that notification and correct the badge. Data-only; never shows anything itself.
+ * @param {Array<{fcmToken: string}>} agents
+ * @param {string} conversationId
+ * @param {number} [badgeCount] the agents' current needs-attention count (notificationBadge logic)
+ * @param {string} [reason]
+ */
+const sendClearChatAlertPush = async (agents, conversationId, badgeCount, reason = "ai_answered") => {
+  const tokens = agents.map((a) => a.fcmToken).filter(Boolean);
+  if (tokens.length === 0 || !app) return;
+  try {
+    const response = await admin.messaging(app).sendEachForMulticast({
+      tokens,
+      ...buildClearMessage(conversationId, badgeCount, reason),
+    });
+    response.responses.forEach((r, i) => {
+      if (!r.success) console.error(`[FCM] clear_chat_alert push failed for token ${tokens[i]?.slice(0, 20)}...: ${r.error?.message}`);
+    });
+  } catch (err) {
+    console.error("[FCM] clear_chat_alert multicast failed:", err.message);
+  }
+};
 
 /**
  * Notify an agent of a new conversation, or of a new message on a
@@ -274,6 +330,9 @@ const sendAssignedPush = async (fcmToken, assignerName, subject, conversationId,
 };
 
 module.exports = {
+  chatTag,
+  buildClearMessage,
+  sendClearChatAlertPush,
   sendNewConversationPush,
   sendAiHandoffPush,
   sendNewMessagePush,

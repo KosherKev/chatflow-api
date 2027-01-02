@@ -100,6 +100,7 @@ const sendMessage = async (req, res) => {
         if (agentId) updates.$set.assignedAgentId = agentId;
       }
       const before = await Conversation.findByIdAndUpdate(conversationId, updates); // returns the old state
+      require("../services/newChatAlert.service").cancelForConversation(conversationId); // a person has it: drop any held alert
       if (helply.isTakeover(before)) helply.notifyEvent(conversationId, "agent_joined");
     }
 

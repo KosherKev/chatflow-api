@@ -40,6 +40,9 @@ const agentHandler = (io, socket) => {
         lastSeen: new Date(),
       });
 
+      // Someone is online now: held New chat alerts for this tenant are no longer needed.
+      require("../../services/newChatAlert.service").cancelForTenant(socket.tenantId);
+
       // Broadcast presence to all other agents on this tenant
       socket.to(tenantRoom(socket.tenantId)).emit("agent:online", {
         agentId: socket.agentId,
@@ -345,6 +348,7 @@ const agentHandler = (io, socket) => {
       );
       if (result.outcome !== "transitioned") return; // already closed, not this tenant's, or unknown
       helply.notifyEvent(convo._id, "conversation_closed");
+      require("../../services/newChatAlert.service").cancelForConversation(convo._id);
 
       io.to(conversationRoom(conversationId)).emit("conversation:closed", {
         conversationId,

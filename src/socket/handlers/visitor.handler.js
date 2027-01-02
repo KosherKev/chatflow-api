@@ -14,6 +14,7 @@ const { visitorLabel } = require("../../utils/visitorLabel");
 const { isObjectIdString, isWidgetId } = require("../../utils/visitorSecurity");
 const flood = require("../../services/floodControl.service");
 const helply = require("../../services/helply.service");
+const newChatAlert = require("../../services/newChatAlert.service");
 
 /**
  * Handles all socket events from the widget (visitor side).
@@ -263,6 +264,7 @@ const visitorHandler = (io, socket) => {
       });
 
       let agentsNotified = false; // this message already sent the New chat email/push
+      let alertHeld = false;      // the New chat alert is waiting on the AI's outcome (newChatAlert.service)
       if (!onlineAgent && shouldNotify) {
         // Fetch all offline active agents with their FCM tokens + email
         const offlineAgents = await Agent.find({
@@ -272,39 +274,26 @@ const visitorHandler = (io, socket) => {
         }).select("email fcmTokens").lean();
 
         if (offlineAgents.length > 0) {
-          agentsNotified = true;
-          const agentEmails = offlineAgents.map((a) => a.email);
-
-          // ── Email notification (existing) ────────────────────────────────────
-          if (await require("../../services/emailVerification.service").notificationsAllowed(property.tenantId)) emailService.sendNewConversationNotification(
-            agentEmails,
-            property.name,
-            convo.subject || content.substring(0, 80),
-            visitor.metadata,
-            convo._id.toString()
-          );
-
-          // ── Push notification (new) ──────────────────────────────────────────
-          // Flatten all FCM tokens from all offline agents into one multicast call
-          const fcmAgents = offlineAgents
-            .filter((a) => a.fcmTokens?.length > 0)
-            .map((a) => ({
-              fcmToken: a.fcmTokens[a.fcmTokens.length - 1].token, // most recent device
-            }));
-
-          if (fcmAgents.length > 0) {
-            const badgeCount = await notificationBadge.getBadgeCount(property.tenantId);
-            // Always the CURRENT message, not convo.subject (the conversation's
-            // very first message) — this fires again on every cooldown-lapsed
-            // follow-up (see `shouldNotify` above), so using the stale subject
-            // showed the opening line forever instead of what was just said.
-            fcmService.sendNewConversationPush(
-              fcmAgents,
-              property.name,
-              content.substring(0, 80),
-              convo._id.toString(),
-              badgeCount
-            );
+          // If the AI will try to answer, hold the alert for its turn: nobody needs to be told about a chat
+          // the AI resolves. Anything else (AI won't run, hold switched off) sends it now, as before.
+          if (newChatAlert.holdEnabled() && await aiReply.willAttempt({
+            property, conversationId: convo._id, content: content.trim(), agentOnline: false,
+          })) {
+            alertHeld = await newChatAlert.hold(convo._id, { preview: content.substring(0, 80) });
+          }
+          if (!alertHeld) {
+            agentsNotified = true;
+            // Always the CURRENT message, not convo.subject (the conversation's very first message)
+            // for the push: this fires again on every cooldown-lapsed follow-up (see `shouldNotify`).
+            await newChatAlert.sendNow({
+              tenantId: property.tenantId,
+              conversationId: convo._id,
+              propertyName: property.name,
+              subject: convo.subject,
+              preview: content.substring(0, 80),
+              visitorMetadata: visitor.metadata,
+              offlineAgents,
+            });
           }
         }
       }
@@ -314,9 +303,25 @@ const visitorHandler = (io, socket) => {
       // visitor doesn't get two replies. Never throws (see aiReply.orchestrator).
       let aiHandled = false;
       // Always asked, even with an agent online: a Helply-linked property still records the message.
-      aiHandled = (await aiReply.maybeReply({
-        io, property, conversationId: convo._id, content: content.trim(), agentOnline: !!onlineAgent, agentsNotified,
-      })).handled;
+      const aiResult = await aiReply.maybeReply({
+        io, property, conversationId: convo._id, content: content.trim(), agentOnline: !!onlineAgent, agentsNotified, alertHeld,
+      });
+      aiHandled = aiResult.handled;
+
+      // Settle the held alert / clear a sent one, from the AI's outcome. handBack has already claimed
+      // the hold (and sent its single notification) when the AI handed the chat back, so each of these
+      // is then a no-op. Never blocks the reply path on failure.
+      try {
+        if (aiResult.handled && (aiResult.kind === "answer" || aiResult.kind === "greeting")) {
+          await newChatAlert.dropHeld(convo._id);          // answered: nothing to tell anyone
+          await newChatAlert.clearIfAlerted(convo._id);    // already told (slow AI / timer): take it back
+        } else if (alertHeld) {
+          if (aiResult.reason === "handoff") await newChatAlert.dropHeld(convo._id); // a person took over
+          else await newChatAlert.release(convo._id, "ai_no_answer");                // no answer: tell them now
+        }
+      } catch (e) {
+        console.error("settle new-chat alert failed:", e.message);
+      }
 
       if (isNewConvo && !onlineAgent && !aiHandled && property.settings.autoResponse?.enabled && property.settings.autoResponse.message) {
         // Only fire auto-response if within operating hours
@@ -444,6 +449,7 @@ const visitorHandler = (io, socket) => {
       );
       if (!convo) return; // not found, not this visitor's, or already closed
       helply.notifyEvent(convo._id, "conversation_closed");
+      newChatAlert.cancelForConversation(convo._id);
 
       io.to(conversationRoom(conversationId)).emit("conversation:closed", {
         conversationId,

@@ -143,6 +143,8 @@ require("./src/services/inlet.service").startFlags();
 const io = initSocket(httpServer);
 // Replies written in Helply are polled in (no-op for properties without Helply).
 require("./src/services/helplyReplies.service").start(io);
+// Held New chat alerts survive a restart: boot sweep + periodic sweep (DB claim, safe on several instances).
+require("./src/services/newChatAlert.service").start();
 
 // ─── Start Server ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;

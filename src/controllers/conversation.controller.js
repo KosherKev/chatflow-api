@@ -195,6 +195,7 @@ const assignConversation = async (req, res) => {
     // Re-assigning the person who already has the open chat changes nothing, so Helply isn't told again.
     const unchanged = String(before.assignedAgentId) === String(agentId) && before.status === "open" && !before.aiHandled;
     if (!unchanged) helply.notifyEvent(before._id, "agent_joined");
+    require("../services/newChatAlert.service").cancelForConversation(before._id); // a person has it
 
     const conversation = await Conversation.findById(before._id)
       .populate("assignedAgentId", "name email avatar")
@@ -224,6 +225,7 @@ const assignToAi = async (req, res, tenantId, conversationId) => {
     { returnDocument: "before" }
   );
   if (!before) return notFound(res, "Conversation not found"); // deleted between the lookup and the update
+  require("../services/newChatAlert.service").cancelForConversation(before._id);
   // No person is on the chat any more. Helply has no "give back to the AI" event: agent_left
   // is the closest, and Helply itself decides whether its AI may answer again.
   if (!before.aiHandled) helply.notifyEvent(before._id, "agent_left");
@@ -256,6 +258,7 @@ const closeConversation = async (req, res) => {
     if (!conversation) return notFound(res, "Conversation not found or already closed");
 
     helply.notifyEvent(conversation._id, "conversation_closed");
+    require("../services/newChatAlert.service").cancelForConversation(conversation._id);
     return success(res, { conversation }, "Conversation closed");
   } catch (err) {
     console.error("closeConversation error:", err);

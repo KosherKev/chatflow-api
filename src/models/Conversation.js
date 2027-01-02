@@ -52,6 +52,15 @@ const conversationSchema = new mongoose.Schema(
     aiHandoffAt: { type: Date, default: null },
     // Short-lived lock so only one AI reply runs per conversation at a time.
     aiLockUntil: { type: Date, default: null },
+    // Held "New chat" alert (see newChatAlert.service): set while the AI has a turn to answer. Claimed
+    // atomically by whoever sends it (AI hand-back, AI no-answer, timer, sweeper) or dropped when the
+    // AI answers / a person acts. Null = nothing pending.
+    pendingAlertAt: { type: Date, default: null },
+    pendingAlertKind: { type: String, default: null },
+    pendingAlertPreview: { type: String, default: null },
+    // When a "New chat" email/push last went out, and when a silent clear was sent for it.
+    newChatAlertSentAt: { type: Date, default: null },
+    newChatAlertClearedAt: { type: Date, default: null },
     // Helply ticket for this conversation (optional deep link from the inbox).
     helplyTicketId: { type: String, default: null },
   },
@@ -63,6 +72,7 @@ const conversationSchema = new mongoose.Schema(
 conversationSchema.index({ tenantId: 1, status: 1 });
 conversationSchema.index({ visitorId: 1 });
 conversationSchema.index({ propertyId: 1 });
+conversationSchema.index({ pendingAlertAt: 1 }, { partialFilterExpression: { pendingAlertAt: { $type: "date" } } });
 
 const Conversation = mongoose.model("Conversation", conversationSchema);
 module.exports = Conversation;
