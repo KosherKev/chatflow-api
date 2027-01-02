@@ -17,7 +17,7 @@ const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|ico|bmp|zip|gz|tar|rar|7z|mp3|mp
 
 const collapse = (s) => s.replace(/[ \t\f\v ]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 
-/** @returns {{ title:string, text:string, links:string[] }} */
+/** @returns {{ title:string, text:string, bodyTextLength:number, links:string[] }}  bodyTextLength excludes the meta description prepended to text. */
 const extractPage = (html, pageUrl) => {
   const $ = cheerio.load(html);
   const title = collapse($("title").first().text()) || collapse($("h1").first().text());
@@ -39,8 +39,9 @@ const extractPage = (html, pageUrl) => {
   root.find("li").each((_, el) => { $(el).prepend("- "); });
   root.find("td, th").each((_, el) => { $(el).append(" "); });
   let text = collapse(root.text());
+  const bodyTextLength = text.length;
   if (description && !text.includes(description)) text = `${description}\n\n${text}`;
-  return { title, text, links };
+  return { title, text, bodyTextLength, links };
 };
 
 // ─── crawl ───────────────────────────────────────────────────────────────────
@@ -50,6 +51,12 @@ const normalizeStart = (domain) => {
   if (!d) throw new FetchError("Set your website's domain in the property settings first.", "NO_DOMAIN");
   return /^https?:\/\//i.test(d) ? d : `https://${d}`;
 };
+
+/** Links that the crawl loop would follow from a page (same site, a page-like URL, no query string). */
+const followableLinks = (links, base) => links.filter((link) => {
+  let u; try { u = new URL(link); } catch { return false; }
+  return /^https?:$/.test(u.protocol) && sameHost(base, u) && !SKIP_EXT.test(u.pathname) && !u.search;
+});
 
 const isHtml = (headers) => /text\/html|application\/xhtml\+xml/i.test(String(headers["content-type"] || ""));
 const decode = (buf, headers) => {
@@ -99,6 +106,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
 
   const pages = [], skipped = [], seen = new Set(), seenText = new Set();
   let truncated = false, renderedPages = 0;
+  const shellRendered = [];
   const queue = [{ url: base.href, depth: 0, res: first }];
   seen.add(base.href);
 
@@ -128,7 +136,12 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
       if (!isHtml(res.headers)) { skipped.push({ url, reason: "not a web page" }); continue; }
       let extracted = extractPage(decode(res.body, res.headers), res.url);
       let renderNote = "";
-      if (renderer && extracted.text.length < renderer.minTextChars) {
+      // Decide on the BODY text: a meta description alone must not make a JavaScript-only shell look like it has content.
+      const minText = renderer ? renderer.minTextChars : 0;
+      const shellMax = renderer ? (renderer.shellMaxTextChars ?? 300) : 0;
+      const noBody = extracted.bodyTextLength < minText;
+      const linklessShell = !noBody && extracted.bodyTextLength < shellMax && followableLinks(extracted.links, base).length === 0;
+      if (renderer && (noBody || linklessShell)) {
         if (elapsed() > L.totalMs - 15000) renderNote = " (out of time to render it)";
         else if (!renderer.canRender()) renderNote = renderer.lastError ? ` (render unavailable: ${renderer.lastError})` : " (render limit reached)";
         else {
@@ -148,6 +161,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
             if (!sameHost(base, finalUrl)) throw new FetchError("The rendered page left the site", "CROSS_HOST_REDIRECT");
             extracted = extractPage(rr.html, finalUrl.href);
             renderedPages++;
+            if (linklessShell) shellRendered.push(new URL(res.url).pathname);
           } catch (err) { renderNote = ` (needs JavaScript; render failed: ${err.message})`; }
         }
       }
@@ -174,6 +188,7 @@ const crawlSite = async (domain, { fetchOptions = {}, limits = {}, renderer = nu
     }
   }
   if (queue.length) truncated = true;
+  if (shellRendered.length) console.log(`[indexer] rendered ${shellRendered.length} page(s) as JavaScript shells (short text, no links): ${shellRendered.slice(0, 10).join(" ")}`);
   if (!pages.length) throw new FetchError("No readable text was found on the site.", "NO_CONTENT");
   return { pages, skipped, truncated, startUrl, sitemap: { files: sm.files, urls: sitemapQueued }, rendered: renderedPages };
 };

@@ -515,7 +515,7 @@ const fakeWorker = async ({ pages = {}, coldHealthFailures = 0, renderStatus = 2
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
 };
-const mkRenderer = (w, o = {}) => require("../src/services/knowledge/renderClient").createRenderer({ url: w.url, secret: SECRET, maxPages: 12, retryDelayMs: 10, pollMs: 20, wakeTimeoutMs: 500, pageTimeoutMs: 2000, ...o });
+const mkRenderer = (w, o = {}) => require("../src/services/knowledge/renderClient").createRenderer({ url: w.url, secret: SECRET, maxPages: 12, shellMaxTextChars: 0, retryDelayMs: 10, pollMs: 20, wakeTimeoutMs: 500, pageTimeoutMs: 2000, ...o });
 
 test("rendering: pages with no static text are rendered; pages that already have content are NEVER sent to the worker", async () => {
   const { crawlSite } = crawler();
@@ -664,7 +664,7 @@ const fakeClockRig = ({ wakeMs = 26000, renderMs = 12500, wakeFails = false, min
   const calls = { wake: 0, render: [] };
   let warm = false, dead = false;
   const renderer = {
-    minTextChars, stats: { attempted: 0, rendered: 0 }, lastError: null,
+    minTextChars, shellMaxTextChars: 0, stats: { attempted: 0, rendered: 0 }, lastError: null,
     isWarm: () => warm,
     canRender: () => !dead,
     wake: async () => {
@@ -770,4 +770,99 @@ test("rendering: the cold-start wake no longer eats the render reserve, but slow
   const slow = await run(2200);
   assert.deepEqual(slow.paths, ["/"], "second page never reached the worker");
   assert.ok(slow.r.skipped.some((x) => x.url.endsWith("/second") && /out of time to render it/.test(x.reason)));
+});
+
+// ─── JS-only shells that carry a meta description (texify.org case) ──────────
+
+/** A site whose pages are given as raw HTML by path. */
+const htmlSite = async (pages) => {
+  const http = require("node:http");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/robots.txt" || req.url.endsWith(".xml")) { res.writeHead(404); return res.end(); }
+    const html = pages[req.url.split("?")[0]];
+    if (!html) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "content-type": "text/html" }); res.end(html);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { port: server.address().port, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
+};
+const LONG_DESC = "Texify turns your documents into clean, shareable pages in seconds, with templates, teamwork and one click publishing for everyone.";
+const descShell = `<html><head><title>Texify</title><meta name="description" content="${LONG_DESC}"></head><body><div id="root">Loading your workspace, please wait</div><script src="/a.js"></script><script src="/b.js"></script></body></html>`;
+
+test("shell rule: extractPage reports body text length without the description", () => {
+  const { extractPage } = crawler();
+  const x = extractPage(descShell, "http://x.test/");
+  assert.equal(x.bodyTextLength, "Loading your workspace, please wait".length);
+  assert.ok(x.text.length > x.bodyTextLength + LONG_DESC.length - 1);
+  assert.equal(x.links.length, 0);
+});
+
+test("shell rule: a linkless shell with a long meta description is rendered; rendered text and links are used", async () => {
+  const { crawlSite } = crawler();
+  const s = await htmlSite({ "/": descShell, "/pricing": "<html><head><title>P</title></head><body><main><h1>Pricing</h1><p>" + "Plans start free and scale with your team. ".repeat(10) + "</p></main></body></html>" });
+  const w = await fakeWorker({ pages: { "/": renderedLinking("Texify home", "/pricing") } });
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { shellMaxTextChars: 300 }) });
+    assert.deepEqual(w.calls.render.map((u) => new URL(u).pathname), ["/"]);
+    assert.equal(r.rendered, 1);
+    assert.match(r.pages.find((p) => p.url.endsWith("/")).text, /Texify home body text/);
+    assert.ok(r.pages.some((p) => p.url.endsWith("/pricing")), "link found in the rendered page was followed");
+  } finally { await w.close(); await s.close(); }
+});
+
+test("shell rule: a static page with enough body text is not rendered, even with no links", async () => {
+  const { crawlSite } = crawler();
+  const body = "This page really has plenty of readable static text about our services and prices. ".repeat(5);
+  const s = await htmlSite({ "/": `<html><head><title>T</title><meta name="description" content="${LONG_DESC}"></head><body><main><p>${body}</p></main></body></html>` });
+  const w = await fakeWorker({ pages: { "/": rendered("NEVER") } });
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { shellMaxTextChars: 300 }) });
+    assert.equal(w.calls.render.length, 0);
+    assert.equal(r.rendered, 0);
+  } finally { await w.close(); await s.close(); }
+});
+
+test("shell rule: a short page WITH links behaves as before (not rendered)", async () => {
+  const { crawlSite } = crawler();
+  const s = await htmlSite({ "/": `<html><head><title>T</title><meta name="description" content="${LONG_DESC}"></head><body><main><p>Short intro text that is over forty characters long.</p><a href="/more">More</a></main></body></html>`, "/more": "<html><body><main><p>" + "More detail about everything we do here. ".repeat(10) + "</p></main></body></html>" });
+  const w = await fakeWorker({ pages: { "/": rendered("NEVER"), "/more": rendered("NEVER") } });
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { shellMaxTextChars: 300 }) });
+    assert.equal(w.calls.render.length, 0);
+    assert.equal(r.pages.length, 2);
+  } finally { await w.close(); await s.close(); }
+});
+
+test("shell rule: the per-crawl cap and a dead worker still stop rendering; failure keeps the static text with the description", async () => {
+  const { crawlSite } = crawler();
+  const s = await htmlSite({ "/": descShell });
+  // cap of 0 renders: renderer refuses, static text (description + body) is kept
+  const w = await fakeWorker({ pages: { "/": renderedLinking("Texify home", null) } });
+  try {
+    const capped = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(w, { maxPages: 0, shellMaxTextChars: 300 }) });
+    assert.equal(w.calls.render.length, 0);
+    assert.match(capped.pages[0].text, /Texify turns your documents/);
+    const failing = await fakeWorker({ pages: {}, renderStatus: 500 });
+    try {
+      const f = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: mkRenderer(failing, { shellMaxTextChars: 300 }) });
+      assert.equal(f.rendered, 0);
+      assert.match(f.pages[0].text, /Texify turns your documents/, "falls back to the static text");
+    } finally { await failing.close(); }
+  } finally { await w.close(); await s.close(); }
+});
+
+test("shell rule: without a renderer a tiny static page (description only) is kept as before", async () => {
+  const { crawlSite } = crawler();
+  const s = await htmlSite({ "/": descShell });
+  try {
+    const r = await crawlSite(`http://127.0.0.1:${s.port}`, { fetchOptions: local(), renderer: null });
+    assert.equal(r.pages.length, 1);
+    assert.match(r.pages[0].text, /Texify turns your documents/);
+  } finally { await s.close(); }
+});
+
+test("shell rule: the daily allowance still applies (no renderer is built once it is used up) and RENDER_SHELL_MAX_TEXT_CHARS is read", () => {
+  const { renderConfig } = require("../src/services/knowledge/renderClient");
+  assert.equal(renderConfig({}).shellMaxTextChars, 300);
+  assert.equal(renderConfig({ RENDER_SHELL_MAX_TEXT_CHARS: "500" }).shellMaxTextChars, 500);
 });

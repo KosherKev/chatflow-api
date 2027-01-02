@@ -33,7 +33,7 @@ const buildRenderer = async (property, env = process.env) => {
   const used = rows.reduce((n, r) => n + r.renderUsage.filter((u) => u.at > dayAgo).reduce((m, u) => m + u.pages, 0), 0);
   const remaining = cfg.dailyPagesPerTenant - used;
   if (remaining <= 0) return null;
-  return createRenderer({ url: cfg.url, secret: cfg.secret, maxPages: Math.min(cfg.maxPagesPerCrawl, remaining), minTextChars: cfg.minTextChars, wakeTimeoutMs: cfg.wakeTimeoutMs, pageTimeoutMs: cfg.pageTimeoutMs });
+  return createRenderer({ url: cfg.url, secret: cfg.secret, maxPages: Math.min(cfg.maxPagesPerCrawl, remaining), minTextChars: cfg.minTextChars, shellMaxTextChars: cfg.shellMaxTextChars, wakeTimeoutMs: cfg.wakeTimeoutMs, pageTimeoutMs: cfg.pageTimeoutMs });
 };
 
 const userMessage = (err) => {

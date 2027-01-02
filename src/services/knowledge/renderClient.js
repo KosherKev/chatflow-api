@@ -27,6 +27,7 @@ const renderConfig = (env = process.env) => ({
   dailyPagesPerTenant: num(env.RENDER_DAILY_PAGES_PER_TENANT, 40),
   maxPagesPerCrawl: num(env.RENDER_MAX_PAGES_PER_CRAWL, 12),
   minTextChars: num(env.RENDER_MIN_TEXT_CHARS, 40),   // static text shorter than this = "empty" (the crawler drops such pages anyway), worth rendering
+  shellMaxTextChars: num(env.RENDER_SHELL_MAX_TEXT_CHARS, 300), // static page with NO same-site links and less body text than this is treated as a JS shell
   wakeTimeoutMs: num(env.RENDER_WAKE_TIMEOUT_MS, 60000),
   pageTimeoutMs: num(env.RENDER_PAGE_TIMEOUT_MS, 30000),
   crawlBudgetMs: num(env.RENDER_CRAWL_BUDGET_MS, 120000),
@@ -46,7 +47,7 @@ const createRenderer = (o) => {
   const pollMs = o.pollMs ?? 3000;
   const state = { warm: false, dead: false, failures: 0 };
   const stats = { attempted: 0, rendered: 0 };
-  const r = { stats, lastError: null, minTextChars: o.minTextChars ?? 40 };
+  const r = { stats, lastError: null, minTextChars: o.minTextChars ?? 40, shellMaxTextChars: o.shellMaxTextChars ?? 300 };
   const die = (message, code) => { state.dead = true; r.lastError = message; throw new RenderError(message, code); };
 
   const wake = async () => {
