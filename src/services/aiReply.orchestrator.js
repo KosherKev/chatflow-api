@@ -55,6 +55,10 @@ const isGreeting = (text) => {
 // Deliberately NOT the property's offline welcome ("an agent will be with you shortly"): the AI is the one replying.
 const greetingFor = (name) => (name ? `Hi there! Welcome to ${String(name).slice(0, 80)}. How can I help you today?` : "Hi there! How can I help you today?");
 
+// Helply's documented reasons for answering with no reply. Anything else without text or a
+// needs-a-person flag is a failed AI reply and must go to a person (see helplyReply).
+const KNOWN_SUPPRESS = new Set(["agent_online", "human_taken_over", "ai_paused", "cap_reached", "outside_hours", "needs_human"]);
+
 const agentOnline = (tenantId) => Agent.exists({ tenantId, isOnline: true, status: "active" });
 
 const postAiMessage = async ({ io, convo, tenantId, content, kind, usage = null }) => {
@@ -129,6 +133,13 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
     return { handled: false, reason: "agent_online" };
   }
 
+  // Already handed to a person (until one replies, assigns or the chat is closed): record the message
+  // for Helply's transcript but do not call the AI again, spend a credit or notify anyone.
+  if (!aiMode && convo.aiHandoffAt) {
+    helply.relayMessage(link, { ...payload, agentOnline: true }).catch(() => {});
+    return { handled: false, reason: "handed_off" };
+  }
+
   const aiMsgs = await Message.find({ conversationId: convo._id, isAi: true }).sort({ createdAt: -1 }).select("aiKind createdAt").lean();
   const answers = aiMsgs.filter((m) => m.aiKind === "answer").length;
   const hadFallback = aiMsgs.some((m) => m.aiKind === "fallback");
@@ -150,10 +161,13 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
     return { handled: true, kind: "fallback" };
   };
 
+  let settled = false; // true once the credit is consumed (answer posted) or already refunded
+  try {
   const r = await withTyping(io, convo._id, () => helply.relayMessage(link, payload));
 
   if (!r.ok) {
     await refund(`helply error: ${r.status || r.error}`);
+    settled = true;
     if (r.status === 401) {
       // Wrong or rotated key: switch Helply off for this property so the built-in path / humans take over.
       await Property.updateOne({ _id: fresh._id }, { $set: { "settings.helply.enabled": false } });
@@ -173,19 +187,36 @@ const helplyReply = async ({ io, fresh, link, convo, content, c, online, aiMode 
   // A person may have taken the chat while Helply was thinking.
   if (await humanTookOver(convo, convo._id)) {
     await refund("person took over; reply discarded");
+    settled = true;
     return { handled: false, reason: "handoff" };
   }
 
-  const text = d.reply?.text ? String(d.reply.text).slice(0, 1000) : null;
+  const rawText = typeof d.reply?.text === "string" ? d.reply.text.trim() : "";
+  const text = rawText ? rawText.slice(0, 1000) : null;
   if (!text) {
     await refund(d.suppressed ? `suppressed: ${String(d.suppressed).slice(0, 40)}` : "no reply");
+    settled = true;
     if (d.needsHuman) await handBack(io, convo, tenantId, { content, reason: "needs_human" });
+    else if (!KNOWN_SUPPRESS.has(d.suppressed)) {
+      // No reply, no needs-a-person flag, no documented reason: a failed AI reply. The visitor would
+      // otherwise hear nothing and no agent would know. Same hand-back as every other failure.
+      await handBack(io, convo, tenantId, { content, reason: "no_usable_reply" });
+    }
     return { handled: false, reason: d.suppressed || "no_reply" };
   }
 
   await postAiMessage({ io, convo, tenantId, content: text, kind: "answer" });
+  settled = true;
   if (d.needsHuman) await handBack(io, convo, tenantId, { content, reason: "needs_human" });
   return { handled: true, kind: "answer" };
+  } catch (err) {
+    // Anything thrown after the credit was reserved (DB error, failed emit): never leave the visitor
+    // unanswered and the credit stuck. Refund (unless already settled) and hand back once.
+    console.error("helply reply failed:", err.message);
+    if (!settled) await refund(`error: ${String(err.message).slice(0, 100)}`);
+    await handBack(io, convo, tenantId, { content, reason: "ai_error" }).catch(() => {});
+    return { handled: false, reason: "error" };
+  }
 };
 
 // The AI could not (or will not) answer: give the chat to people and notify them, once.
